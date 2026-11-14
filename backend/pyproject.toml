@@ -1,6 +1,6 @@
 [project]
 name = "veydeck-packet"
-version = "0.1.0-alpha.1"
+version = "0.1.0-alpha.2"
 description = "PCAP Analysis & Packet Builder"
 readme = "README.md"
 requires-python = ">=3.13"

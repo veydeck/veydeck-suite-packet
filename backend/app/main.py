@@ -26,7 +26,7 @@ try:
 except Exception as e:
     logger.error(f"Failed to initialize database: {e}")
 
-app = FastAPI(title=settings.PROJECT_NAME, version="0.1.0-alpha.1")
+app = FastAPI(title=settings.PROJECT_NAME, version="0.1.0-alpha.2")
 
 # 启用 CORS，方便本地跨端开发调试
 app.add_middleware(
