@@ -1,7 +1,7 @@
 {
   "name": "@veydeck/packet-frontend",
   "private": true,
-  "version": "0.1.0-alpha.2",
+  "version": "0.1.0-alpha.3",
   "type": "module",
   "scripts": {
     "dev": "vite",
@@ -15,10 +15,10 @@
     "echarts": "^6.1.0",
     "react": "^19.2.7",
     "react-dom": "^19.2.7",
-    "@veydeck/tokens": "0.1.0-alpha.1",
-    "@veydeck/icons": "0.1.0-alpha.1",
-    "@veydeck/react": "0.1.0-alpha.1",
-    "@veydeck/suite-sdk": "0.1.0-alpha.1"
+    "@veydeck/tokens": "0.1.0",
+    "@veydeck/icons": "0.1.0",
+    "@veydeck/react": "0.1.0",
+    "@veydeck/suite-sdk": "0.1.0"
   },
   "devDependencies": {
     "@types/node": "^24.13.2",

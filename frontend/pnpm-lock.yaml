@@ -12,17 +12,17 @@ importers:
         specifier: ^5.101.1
         version: 5.101.2(react@19.2.7)
       '@veydeck/icons':
-        specifier: 0.1.0-alpha.1
-        version: 0.1.0-alpha.1
+        specifier: 0.1.0
+        version: 0.1.0
       '@veydeck/react':
-        specifier: 0.1.0-alpha.1
-        version: 0.1.0-alpha.1(react-dom@19.2.7(react@19.2.7))(react@19.2.7)
+        specifier: 0.1.0
+        version: 0.1.0(react-dom@19.2.7(react@19.2.7))(react@19.2.7)
       '@veydeck/suite-sdk':
-        specifier: 0.1.0-alpha.1
-        version: 0.1.0-alpha.1
+        specifier: 0.1.0
+        version: 0.1.0
       '@veydeck/tokens':
-        specifier: 0.1.0-alpha.1
-        version: 0.1.0-alpha.1
+        specifier: 0.1.0
+        version: 0.1.0
       echarts:
         specifier: ^6.1.0
         version: 6.1.0
@@ -317,20 +317,23 @@ packages:
   '@types/react@19.2.17':
     resolution: {integrity: sha512-MXfmqaVPEVgkBT/aY0aGCkRWWtByiYQXo3xdQ8r5RzuFrPiRn8Gar2tQdXSUQ2GKV3bkXckek89V8wQBY2Q/Aw==}
 
-  '@veydeck/icons@0.1.0-alpha.1':
-    resolution: {integrity: sha512-2BA+gZgC0WO6JOB1y/Kqm9RDMWdhhhWAtJpJHn9eX/9t4Mk1S/tkIsDUZ4Zie+9GRR5ZRa6xAP+fJEXK/tRYEA==}
+  '@veydeck/icons@0.1.0':
+    resolution: {integrity: sha512-jDnf4tEFwZFgdWJ5fG7YWbPdsuL3VhIWBC8rWU2AvzH6ZJvgtz+/beNSSN4ieiAHjrAT8I2+tJiygz63L6p7vw==}
 
-  '@veydeck/react@0.1.0-alpha.1':
-    resolution: {integrity: sha512-UdK5KiLhKCjTlEBmA4YjEbF5uNj+LmqbWxklbgYr+GPe/IvvoDamKEG8idbWXlyO3JhF+nqa4S61SLO/pcV5YQ==}
+  '@veydeck/locale@0.1.0':
+    resolution: {integrity: sha512-OLHcDuRDJzjsgUv8hXlxnrk07AXHLombbJXMxl1XEu8w5TCSCptHJGX3WQ6OjVa+aN4cd+tY8fv8w2VHadES+w==}
+
+  '@veydeck/react@0.1.0':
+    resolution: {integrity: sha512-j7bXm7H/UF+8JEogMlZM+NAxrMqTIrtu+C73lBVm0NA85NdywLAdLGAXBNdJAj/PQ7n4op0GNu2klQaQLHXucg==}
     peerDependencies:
       react: ^19.0.0
       react-dom: ^19.0.0
 
-  '@veydeck/suite-sdk@0.1.0-alpha.1':
-    resolution: {integrity: sha512-Od8bkWRatz0JiFXCwYqNY7ghH7/zEgtGSTiBtNfYSLAVCK70NmdR1idGM0RUBNI6Q9MYtaAXBuKQjzwFm+TAHQ==}
+  '@veydeck/suite-sdk@0.1.0':
+    resolution: {integrity: sha512-krCDtC0TLDMOTN9YjkCz79Ukbhnqi6CwXNcRmXPGsuX0AOjONVFYLg+zDg3Cfm9eruljFUnhiTRqEOYwZv5HhQ==}
 
-  '@veydeck/tokens@0.1.0-alpha.1':
-    resolution: {integrity: sha512-ie4L9SNDtMSpihok2ry98SUpS84fi3FFCWcipEnW61ntQIrUY5bipOVSPQuGrYZwt2jJ2apf6fQZhZ0+uo+sRA==}
+  '@veydeck/tokens@0.1.0':
+    resolution: {integrity: sha512-v4+xkgRVe6taFZkPpKfla2haZ57pKpB3GB+s0BGk6FYr65hFC0FmoCFBg5hwlrsi0RKtBrFjKaSK0Mxd+dRing==}
 
   '@vitejs/plugin-react@6.0.3':
     resolution: {integrity: sha512-vmFvco5/QuC2f9Oj+wTk0+9XeDFkHxSamwZKYc7MxYwKICfvUvlMhqKI0VuICPltGqh1neqBKDvO4kes1ya8vg==}
@@ -716,18 +719,21 @@ snapshots:
     dependencies:
       csstype: 3.2.3
 
-  '@veydeck/icons@0.1.0-alpha.1': {}
+  '@veydeck/icons@0.1.0': {}
 
-  '@veydeck/react@0.1.0-alpha.1(react-dom@19.2.7(react@19.2.7))(react@19.2.7)':
+  '@veydeck/locale@0.1.0': {}
+
+  '@veydeck/react@0.1.0(react-dom@19.2.7(react@19.2.7))(react@19.2.7)':
     dependencies:
-      '@veydeck/icons': 0.1.0-alpha.1
-      '@veydeck/tokens': 0.1.0-alpha.1
+      '@veydeck/icons': 0.1.0
+      '@veydeck/locale': 0.1.0
+      '@veydeck/tokens': 0.1.0
       react: 19.2.7
       react-dom: 19.2.7(react@19.2.7)
 
-  '@veydeck/suite-sdk@0.1.0-alpha.1': {}
+  '@veydeck/suite-sdk@0.1.0': {}
 
-  '@veydeck/tokens@0.1.0-alpha.1': {}
+  '@veydeck/tokens@0.1.0': {}
 
   '@vitejs/plugin-react@6.0.3(vite@8.1.0(@types/node@24.13.2))':
     dependencies:

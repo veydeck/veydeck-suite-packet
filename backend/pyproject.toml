@@ -1,11 +1,11 @@
 [project]
 name = "veydeck-packet"
-version = "0.1.0-alpha.2"
+version = "0.1.0-alpha.3"
 description = "PCAP Analysis & Packet Builder"
 readme = "README.md"
 requires-python = ">=3.13"
 dependencies = [
-  "veydeck-suite-runtime-sdk==0.1.0a1",
+  "veydeck-suite-runtime-sdk==0.1.0",
   "fastapi>=0.138.1",
   "pydantic-settings>=2.14.2",
   "python-multipart>=0.0.32",

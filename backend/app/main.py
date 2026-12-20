@@ -1,7 +1,9 @@
+import hmac
 import os
+from pathlib import Path
 import logging
 from fastapi import FastAPI, HTTPException
-from fastapi.middleware.cors import CORSMiddleware
+from starlette.responses import PlainTextResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
@@ -25,17 +27,38 @@ try:
     logger.info("Database tables initialized successfully.")
 except Exception as e:
     logger.error(f"Failed to initialize database: {e}")
+    raise
 
-app = FastAPI(title=settings.PROJECT_NAME, version="0.1.0-alpha.2")
+app = FastAPI(title=settings.PROJECT_NAME, version="0.1.0-alpha.3")
 
-# 启用 CORS，方便本地跨端开发调试
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=["*"],
-    allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
-)
+entry_token = Path(os.environ["VEYDECK_ENTRY_TOKEN_FILE"]).read_bytes().strip()
+if not entry_token:
+    raise RuntimeError("入口令牌为空")
+
+
+class EntryAuth:
+    """在路由和静态资源之前校验入口令牌，保持上传下载流式传输。"""
+
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        """仅开放 GET /health，剥离入口凭据后转交业务应用。"""
+        if scope["type"] == "http":
+            headers = scope["headers"]
+            tokens = [v for k, v in headers if k == b"x-veydeck-entry-token"]
+            scope["headers"] = [
+                (k, v) for k, v in headers if k != b"x-veydeck-entry-token"
+            ]
+            probe = scope["method"] == "GET" and scope["path"] == "/health"
+            if not probe and (
+                len(tokens) != 1 or not hmac.compare_digest(tokens[0], entry_token)
+            ):
+                return await PlainTextResponse("Forbidden", 403)(scope, receive, send)
+        await self.app(scope, receive, send)
+
+
+app.add_middleware(EntryAuth)
 
 # 注册 API 路由
 app.include_router(pcaps_router, prefix="/api/pcaps", tags=["pcaps"])
