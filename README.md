@@ -15,6 +15,8 @@ Veydeck 是一个可扩展的分布式 Linux 主机运维平台，用于统一�
 
 执行 `./set-version.sh 0.1.0-alpha.4` 可修改套件版本，并同步更新 `backend/uv.lock` 中本项目的版本。预发布后缀支持 `alpha.N`、`beta.N`、`rc.N` 和 `dev.N`。例如 `0.1.0-alpha.4` 在锁文件中记录为 `0.1.0a4`。
 
+设置版本时会同步更新 GitHub Actions 运行名称（`Publish 镜像仓库:版本`）。发布前自动执行 `./set-version.sh --check`，版本不一致时停止发布。
+
 构建默认生成 `veydeck/packet:<版本>`，可通过 `IMAGE_REPOSITORY` 指定其他镜像仓库。提交版本变更后，手动运行 Publish Docker Image 工作流。如果同名 Git 标签已指向其他提交，发布会终止。
 
 运行时由 Veydeck 挂载 HTTPS 证书、私钥和入口令牌。请通过套件中心安装并打开套件。
