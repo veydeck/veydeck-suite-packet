@@ -1,9 +1,9 @@
 import { useEffect, useRef } from "react";
 import * as echarts from "echarts";
+import { suiteBridge } from "../suiteBridge";
 import {
   VeyButton,
   VeyDialog,
-  VeyEmpty,
   VeyLoading,
   VeyTable,
   type VeyTableColumn,
@@ -27,10 +27,11 @@ interface StatsDialogProps {
     count: string;
     port: string;
     connections: string;
-    empty: string;
+
+    retry: string;
     close: string;
   };
-  themeKey: string;
+  onRetry: () => void;
   onClose: () => void;
 }
 
@@ -39,29 +40,26 @@ export function StatsDialog({
   loading,
   stats,
   labels,
-  themeKey,
+  onRetry,
   onClose,
 }: StatsDialogProps) {
   const chartRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
-    if (!visible || !stats || !chartRef.current) return;
+    if (!visible || loading || !stats || !chartRef.current) return;
 
-    const styles = getComputedStyle(chartRef.current);
-    const token = (name: string) => styles.getPropertyValue(name).trim();
     const chart = echarts.init(chartRef.current);
     chart.setOption({
       backgroundColor: "transparent",
       title: {
         text: labels.chartTitle,
         left: "center",
-        textStyle: { color: token("--vdl-text-primary"), fontSize: 15 },
+        textStyle: { fontSize: 15 },
       },
       tooltip: { trigger: "item" },
       legend: {
         orient: "horizontal",
         bottom: 0,
-        textStyle: { color: token("--vdl-text-secondary") },
       },
       series: [
         {
@@ -79,13 +77,31 @@ export function StatsDialog({
       ],
     });
 
+    // SDK 订阅时立即回传当前主题，仅更新配色以保留图例选择和画布。
+    const unsubscribe = suiteBridge.subscribeTheme(() => {
+      const styles = getComputedStyle(chart.getDom());
+      const token = (name: string) => styles.getPropertyValue(name).trim();
+      const primary = token("--vdl-text-primary");
+      const secondary = token("--vdl-text-secondary");
+      chart.setOption({
+        title: { textStyle: { color: primary } },
+        legend: { textStyle: { color: secondary } },
+        tooltip: {
+          backgroundColor: token("--vdl-bg-panel"),
+          borderColor: token("--vdl-border-default"),
+          textStyle: { color: primary },
+        },
+        series: [{ type: "pie", label: { color: secondary } }],
+      });
+    });
     const resize = () => chart.resize();
     window.addEventListener("resize", resize);
     return () => {
       window.removeEventListener("resize", resize);
+      unsubscribe();
       chart.dispose();
     };
-  }, [labels.chartTitle, labels.seriesName, stats, themeKey, visible]);
+  }, [labels.chartTitle, labels.seriesName, loading, stats, visible]);
 
   if (!visible) return null;
 
@@ -117,7 +133,11 @@ export function StatsDialog({
         {loading ? (
           <VeyLoading loading text={labels.loading} />
         ) : !stats ? (
-          <VeyEmpty description={labels.empty} />
+          <div className="packet-empty-wrap">
+            <VeyButton data-ui="retry-dialog" onClick={onRetry}>
+              {labels.retry}
+            </VeyButton>
+          </div>
         ) : (
           <>
             <div className="packet-total-line">
@@ -132,7 +152,6 @@ export function StatsDialog({
                     data={stats.top_src_ips}
                     columns={ipColumns}
                     border
-                    glass={false}
                   />
                 </div>
               </div>
@@ -143,7 +162,6 @@ export function StatsDialog({
                     data={stats.top_dst_ips}
                     columns={ipColumns}
                     border
-                    glass={false}
                   />
                 </div>
               </div>
@@ -154,7 +172,6 @@ export function StatsDialog({
                     data={stats.top_dst_ports}
                     columns={portColumns}
                     border
-                    glass={false}
                   />
                 </div>
               </div>

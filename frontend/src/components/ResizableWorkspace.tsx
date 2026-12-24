@@ -1,4 +1,12 @@
-import { type CSSProperties, type ReactNode, useEffect, useRef, useState } from "react";
+import {
+  type CSSProperties,
+  type ReactNode,
+  useEffect,
+  useRef,
+  useState,
+} from "react";
+
+import { useLocale } from "../i18n";
 
 interface ResizableWorkspaceProps {
   left: ReactNode;
@@ -32,6 +40,7 @@ export function ResizableWorkspace({
   storageKey,
   dataUi = "resizable-workspace",
 }: ResizableWorkspaceProps) {
+  const { dict } = useLocale();
   const containerRef = useRef<HTMLDivElement | null>(null);
   const [leftPercent, setLeftPercent] = useState(() =>
     clamp(
@@ -42,7 +51,10 @@ export function ResizableWorkspace({
   );
 
   useEffect(() => {
-    window.localStorage.setItem(storageKey, String(Math.round(leftPercent * 10) / 10));
+    window.localStorage.setItem(
+      storageKey,
+      String(Math.round(leftPercent * 10) / 10),
+    );
   }, [leftPercent, storageKey]);
 
   const startResize = (handle: HTMLElement, pointerId: number) => {
@@ -79,9 +91,15 @@ export function ResizableWorkspace({
       ref={containerRef}
       style={{ "--packet-left-size": `${leftPercent}%` } as CSSProperties}
     >
-      <div className="packet-resizable-pane packet-resizable-pane-left">{left}</div>
+      <div className="packet-resizable-pane packet-resizable-pane-left">
+        {left}
+      </div>
       <div
-        aria-label="Resize panels"
+        aria-label={dict.actions.resize}
+        aria-orientation="vertical"
+        aria-valuemin={minLeftPercent}
+        aria-valuemax={100 - minRightPercent}
+        aria-valuenow={Math.round(leftPercent)}
         className="packet-resize-handle"
         data-resize-handle={storageKey}
         role="separator"
@@ -90,11 +108,15 @@ export function ResizableWorkspace({
         onKeyDown={(event) => {
           if (event.key === "ArrowLeft") {
             event.preventDefault();
-            setLeftPercent((current) => clamp(current - 2, minLeftPercent, 100 - minRightPercent));
+            setLeftPercent((current) =>
+              clamp(current - 2, minLeftPercent, 100 - minRightPercent),
+            );
           }
           if (event.key === "ArrowRight") {
             event.preventDefault();
-            setLeftPercent((current) => clamp(current + 2, minLeftPercent, 100 - minRightPercent));
+            setLeftPercent((current) =>
+              clamp(current + 2, minLeftPercent, 100 - minRightPercent),
+            );
           }
           if (event.key === "Home") {
             event.preventDefault();
@@ -110,7 +132,9 @@ export function ResizableWorkspace({
           startResize(event.currentTarget, event.pointerId);
         }}
       />
-      <div className="packet-resizable-pane packet-resizable-pane-right">{right}</div>
+      <div className="packet-resizable-pane packet-resizable-pane-right">
+        {right}
+      </div>
     </div>
   );
 }

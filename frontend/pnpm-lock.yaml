@@ -15,14 +15,14 @@ importers:
         specifier: 0.1.0
         version: 0.1.0
       '@veydeck/react':
-        specifier: 0.1.0
-        version: 0.1.0(react-dom@19.2.7(react@19.2.7))(react@19.2.7)
+        specifier: 0.2.0-beta.1
+        version: 0.2.0-beta.1(react-dom@19.2.7(react@19.2.7))(react@19.2.7)
       '@veydeck/suite-sdk':
-        specifier: 0.1.0
-        version: 0.1.0
+        specifier: 0.2.0-beta.1
+        version: 0.2.0-beta.1
       '@veydeck/tokens':
-        specifier: 0.1.0
-        version: 0.1.0
+        specifier: 0.2.0-beta.1
+        version: 0.2.0-beta.1
       echarts:
         specifier: ^6.1.0
         version: 6.1.0
@@ -323,17 +323,17 @@ packages:
   '@veydeck/locale@0.1.0':
     resolution: {integrity: sha512-OLHcDuRDJzjsgUv8hXlxnrk07AXHLombbJXMxl1XEu8w5TCSCptHJGX3WQ6OjVa+aN4cd+tY8fv8w2VHadES+w==}
 
-  '@veydeck/react@0.1.0':
-    resolution: {integrity: sha512-j7bXm7H/UF+8JEogMlZM+NAxrMqTIrtu+C73lBVm0NA85NdywLAdLGAXBNdJAj/PQ7n4op0GNu2klQaQLHXucg==}
+  '@veydeck/react@0.2.0-beta.1':
+    resolution: {integrity: sha512-AljaodYy8DD5my8iCNANCFVO61Al8AhxX7whY8VrOqXOls3kqmPTj1mDPVu1rzHxHgf/9Bhhn1urgHsOysVHIA==}
     peerDependencies:
       react: ^19.0.0
       react-dom: ^19.0.0
 
-  '@veydeck/suite-sdk@0.1.0':
-    resolution: {integrity: sha512-krCDtC0TLDMOTN9YjkCz79Ukbhnqi6CwXNcRmXPGsuX0AOjONVFYLg+zDg3Cfm9eruljFUnhiTRqEOYwZv5HhQ==}
+  '@veydeck/suite-sdk@0.2.0-beta.1':
+    resolution: {integrity: sha512-weGG9bxr92qHrDv1lGWTeNmk88Cd5coLg9dipKE6wQ5NKMWKzm2RMAHCj8qa3WqD99+dI5ecBzd2D8CD7s7hww==}
 
-  '@veydeck/tokens@0.1.0':
-    resolution: {integrity: sha512-v4+xkgRVe6taFZkPpKfla2haZ57pKpB3GB+s0BGk6FYr65hFC0FmoCFBg5hwlrsi0RKtBrFjKaSK0Mxd+dRing==}
+  '@veydeck/tokens@0.2.0-beta.1':
+    resolution: {integrity: sha512-riPc5Eje5n694rXK9OTtaoyQeNnaOMamfl/NVg5nwaKsm7yNTpssrZHsHmjE6Gq2nB0TGMygJ5HUvAotLdXkBw==}
 
   '@vitejs/plugin-react@6.0.3':
     resolution: {integrity: sha512-vmFvco5/QuC2f9Oj+wTk0+9XeDFkHxSamwZKYc7MxYwKICfvUvlMhqKI0VuICPltGqh1neqBKDvO4kes1ya8vg==}
@@ -723,17 +723,17 @@ snapshots:
 
   '@veydeck/locale@0.1.0': {}
 
-  '@veydeck/react@0.1.0(react-dom@19.2.7(react@19.2.7))(react@19.2.7)':
+  '@veydeck/react@0.2.0-beta.1(react-dom@19.2.7(react@19.2.7))(react@19.2.7)':
     dependencies:
       '@veydeck/icons': 0.1.0
       '@veydeck/locale': 0.1.0
-      '@veydeck/tokens': 0.1.0
+      '@veydeck/tokens': 0.2.0-beta.1
       react: 19.2.7
       react-dom: 19.2.7(react@19.2.7)
 
-  '@veydeck/suite-sdk@0.1.0': {}
+  '@veydeck/suite-sdk@0.2.0-beta.1': {}
 
-  '@veydeck/tokens@0.1.0': {}
+  '@veydeck/tokens@0.2.0-beta.1': {}
 
   '@vitejs/plugin-react@6.0.3(vite@8.1.0(@types/node@24.13.2))':
     dependencies:

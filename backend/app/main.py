@@ -1,3 +1,6 @@
+"""初始化流量解析服务，使用项目清单中的套件版本。"""
+
+import tomllib
 import hmac
 import os
 from pathlib import Path
@@ -29,7 +32,9 @@ except Exception as e:
     logger.error(f"Failed to initialize database: {e}")
     raise
 
-app = FastAPI(title=settings.PROJECT_NAME, version="0.1.0-alpha.3")
+with (Path(__file__).resolve().parents[1] / "pyproject.toml").open("rb") as manifest:
+    version = tomllib.load(manifest)["project"]["version"]
+app = FastAPI(title=settings.PROJECT_NAME, version=version)
 
 entry_token = Path(os.environ["VEYDECK_ENTRY_TOKEN_FILE"]).read_bytes().strip()
 if not entry_token:

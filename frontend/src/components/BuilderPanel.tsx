@@ -3,7 +3,6 @@ import {
   VeyAlert,
   VeyButton,
   VeyEmpty,
-  VeyGlassSurface,
   VeyInput,
   VeyLoading,
   VeySelect,
@@ -104,10 +103,7 @@ export function BuilderPanel({
       minRightPercent={30}
       storageKey="packet-builder-split"
       left={
-        <VeyGlassSurface
-          className="packet-main-panel"
-          data-slot="builder-editor"
-        >
+        <section className="packet-main-panel" data-slot="builder-editor">
           <div className="packet-panel-title-row">
             <h3 className="packet-panel-title">
               {editingPacketIndex === null
@@ -145,7 +141,7 @@ export function BuilderPanel({
             </div>
           </div>
 
-          <div className="packet-builder-toolbar">
+          <div className="packet-builder-toolbar" data-ui="layer-toolbar">
             {schema.map((layer) => (
               <VeyButton
                 type="secondary"
@@ -153,7 +149,7 @@ export function BuilderPanel({
                 key={layer.name}
                 onClick={() => onAddLayer(layer.name)}
               >
-                + {layer.name}
+                {layer.name}
               </VeyButton>
             ))}
             <VeyButton
@@ -227,24 +223,29 @@ export function BuilderPanel({
           </div>
 
           <div className="packet-form-footer">
-            <VeyButton type="primary" onClick={onSavePacket}>
+            <VeyButton
+              type="primary"
+              disabled={previewLoading}
+              onClick={onSavePacket}
+            >
               {editingPacketIndex === null
                 ? labels.savePacket
                 : labels.saveEdit}
             </VeyButton>
           </div>
-        </VeyGlassSurface>
+        </section>
       }
       right={
-        <VeyGlassSurface
-          className="packet-side-panel"
-          data-slot="builder-preview"
-        >
+        <section className="packet-side-panel" data-slot="builder-preview">
           <div className="packet-panel-title-row">
             <h3 className="packet-panel-title">{labels.previewTitle}</h3>
           </div>
-          <div className="packet-preview-area">
-            {previewLoading ? (
+          <div
+            className="packet-preview-area"
+            data-ui="packet-preview"
+            aria-busy={previewLoading}
+          >
+            {previewLoading && !preview ? (
               <VeyLoading loading text={labels.previewLoading} />
             ) : previewError ? (
               <VeyAlert type="error" description={previewError} />
@@ -268,16 +269,20 @@ export function BuilderPanel({
                 </div>
               </>
             ) : (
-              <VeyEmpty description={labels.previewHint} />
+              <div className="packet-empty-wrap">
+                <VeyEmpty description={labels.previewHint} />
+              </div>
             )}
           </div>
 
-          <div className="packet-pending-section">
+          <div className="packet-pending-section" data-ui="pending-list">
             <h3 className="packet-panel-title">
               {labels.pending.replace("{count}", String(pendingPackets.length))}
             </h3>
             {pendingPackets.length === 0 ? (
-              <VeyEmpty description={labels.pendingEmpty} />
+              <div className="packet-empty-wrap">
+                <VeyEmpty description={labels.pendingEmpty} />
+              </div>
             ) : (
               <div className="packet-pending-list">
                 {pendingPackets.map((packet, index) => (
@@ -349,7 +354,7 @@ export function BuilderPanel({
               </div>
             ) : null}
           </div>
-        </VeyGlassSurface>
+        </section>
       }
     />
   );

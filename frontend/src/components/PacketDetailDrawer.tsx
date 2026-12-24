@@ -4,7 +4,6 @@ import {
   VeyDescriptions,
   VeyButton,
   VeyDialog,
-  VeyEmpty,
   VeyLoading,
   VeyTabs,
   VeyTag,
@@ -19,18 +18,20 @@ interface PacketDetailDrawerProps {
   detail: PacketDetail | null;
   anomalies?: string | null;
   labels: {
-    empty: string;
+    loading: string;
     summary: string;
     insights: string;
     insightsEmpty: string;
     protocolTree: string;
     hex: string;
     noHex: string;
+    retry: string;
     close: string;
     sendToBuilder: string;
     followStream: string;
     anomaliesLabel: string;
   };
+  onRetry: () => void;
   onClose: () => void;
   onSendToBuilder: (detail: PacketDetail) => void;
   onFollowStream: (packetIndex: number) => void;
@@ -102,6 +103,7 @@ export function PacketDetailDrawer({
   detail,
   anomalies,
   labels,
+  onRetry,
   onClose,
   onSendToBuilder,
   onFollowStream,
@@ -157,18 +159,17 @@ export function PacketDetailDrawer({
     >
       <div className="packet-detail-body" data-ui="packet-detail">
         {loading ? (
-          <VeyLoading loading text={labels.empty} />
+          <VeyLoading loading text={labels.loading} />
         ) : !detail ? (
-          <VeyEmpty description={labels.empty} />
+          <div className="packet-empty-wrap">
+            <VeyButton data-ui="retry-dialog" onClick={onRetry}>
+              {labels.retry}
+            </VeyButton>
+          </div>
         ) : (
           <>
             {anomalies && (
-              <VeyAlert
-                type="warning"
-                title={labels.anomaliesLabel}
-                showIcon
-                glass={false}
-              >
+              <VeyAlert type="warning" title={labels.anomaliesLabel} showIcon>
                 <div className="packet-anomaly-list">
                   {anomalies.split(",").map((anomaly) => (
                     <VeyTag key={anomaly} type="warning" effect="plain">
@@ -203,7 +204,6 @@ export function PacketDetailDrawer({
                     {detail.protocol_insights.map((insight, index) => (
                       <VeyDescriptions
                         border
-                        glass={false}
                         column={1}
                         className="packet-layer-descriptions"
                         title={`${index + 1}. ${insight.title} (${insight.protocol})`}
@@ -242,7 +242,6 @@ export function PacketDetailDrawer({
                     {detail.layers.map((layer, index) => (
                       <VeyDescriptions
                         border
-                        glass={false}
                         column={1}
                         className="packet-layer-descriptions"
                         title={`${index + 1}. ${layer.name}`}

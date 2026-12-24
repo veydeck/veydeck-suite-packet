@@ -1,23 +1,21 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { VeyGlassProvider, VeyModal, VeyTabs, VeyToast } from "@veydeck/react";
-import { packetApi, toApiUrl } from "./api";
+import { useEffect, useMemo, useState } from "react";
+import { VeyButton, VeyModal, VeyTabs, VeyToast } from "@veydeck/react";
+import { ApiError, packetApi, toApiUrl } from "./api";
 import { BuilderPanel } from "./components/BuilderPanel";
 import { PacketDetailDrawer } from "./components/PacketDetailDrawer";
 import { PcapExplorer } from "./components/PcapExplorer";
 import { StatsDialog } from "./components/StatsDialog";
 import { FollowStreamDialog } from "./components/FollowStreamDialog";
+import { usePcapLibrary, usePacketPage } from "./hooks/usePcapLibrary";
+import { useDetailDialog } from "./hooks/useDetailDialog";
 import { useToasts } from "./hooks/useToasts";
 import { useLocale } from "./i18n";
-import { suiteBridge } from "./suiteBridge";
 import type {
   BuilderPacket,
   BuilderLayerSpec,
   LayerSpec,
   PacketDetail,
-  PacketFilters,
   PacketPreviewResponse,
-  PacketSummary,
-  PcapFile,
   StatsData,
   FollowStreamResponse,
 } from "./types";
@@ -391,46 +389,39 @@ function defaultFieldsForLayer(schema: BuilderLayerSpec[], layerName: string) {
 export default function App() {
   const { dict, t } = useLocale();
   const { toasts, addToast, removeToast } = useToasts();
-  const [suiteTheme, setSuiteTheme] = useState(() =>
-    suiteBridge.getThemeSnapshot(),
-  );
-
   const [activeTab, setActiveTab] = useState("pcaps");
-  const [pcaps, setPcaps] = useState<PcapFile[]>([]);
-  const [loadingPcaps, setLoadingPcaps] = useState(false);
-  const [pcapListError, setPcapListError] = useState<string | null>(null);
-  // 主控导入入口只在首次成功加载列表时消费，后续刷新保留用户选择。
-  const pendingImportedPcap = useRef(
-    new URLSearchParams(window.location.search).get("pcapId"),
-  );
-  const [selectedPcap, setSelectedPcap] = useState<PcapFile | null>(null);
-  const [uploading, setUploading] = useState(false);
-  const [uploadError, setUploadError] = useState<string | null>(null);
-  const [deletePcapId, setDeletePcapId] = useState<string | null>(null);
-
-  const [packets, setPackets] = useState<PacketSummary[]>([]);
-  const [loadingPackets, setLoadingPackets] = useState(false);
-  const [totalPackets, setTotalPackets] = useState(0);
-  const [page, setPage] = useState(1);
-  const [filters, setFilters] = useState<PacketFilters>({
-    protocol: "",
-    srcIp: "",
-    dstIp: "",
-    port: "",
-  });
-
-  const [packetDetail, setPacketDetail] = useState<PacketDetail | null>(null);
+  const {
+    pcaps,
+    selectedPcap,
+    selectPcap,
+    fetchPcaps,
+    loadingPcaps,
+    listFailed,
+    uploading,
+    uploadPcap,
+    deletePcapId,
+    setDeletePcapId,
+    confirmDeletePcap,
+    page,
+    setPage,
+    filters,
+    setFilters,
+  } = usePcapLibrary(addToast);
+  const fileId =
+    selectedPcap?.status === "parsed" ? selectedPcap.id : undefined;
+  const { packets, totalPackets, loadingPackets, pageFailed, retryPage } =
+    usePacketPage(fileId, page, pageSize, filters, addToast);
+  const detail = useDetailDialog<PacketDetail>(fileId);
+  const stats = useDetailDialog<StatsData>(fileId);
+  const stream = useDetailDialog<FollowStreamResponse>(fileId);
   const [selectedPacketIndex, setSelectedPacketIndex] = useState<number | null>(
     null,
   );
-  const [loadingDetail, setLoadingDetail] = useState(false);
-  const [detailVisible, setDetailVisible] = useState(false);
-
-  const [stats, setStats] = useState<StatsData | null>(null);
-  const [loadingStats, setLoadingStats] = useState(false);
-  const [statsVisible, setStatsVisible] = useState(false);
+  const [streamProto, setStreamProto] = useState("TCP");
 
   const [builderLayers, setBuilderLayers] = useState<LayerSpec[]>([]);
+  const [schemaFailed, setSchemaFailed] = useState(false);
+  const [schemaAttempt, retrySchema] = useState(0);
   const [builderSchema, setBuilderSchema] = useState<BuilderLayerSpec[]>([]);
   const [builderPackets, setBuilderPackets] = useState<BuilderPacket[]>([]);
   const [editingPacketIndex, setEditingPacketIndex] = useState<number | null>(
@@ -444,99 +435,23 @@ export default function App() {
   const [buildingPcap, setBuildingPcap] = useState(false);
   const [exportVisible, setExportVisible] = useState(false);
 
-  const [streamVisible, setStreamVisible] = useState(false);
-  const [streamLoading, setStreamLoading] = useState(false);
-  const [streamData, setStreamData] = useState<FollowStreamResponse | null>(
-    null,
-  );
-  const [streamProto, setStreamProto] = useState("TCP");
-
-  useEffect(
-    () =>
-      suiteBridge.subscribeTheme((theme) => {
-        setSuiteTheme(theme);
-      }),
-    [],
-  );
-
-  const fetchPcaps = useCallback(async () => {
-    setLoadingPcaps(true);
-    try {
-      const data = await packetApi.listPcaps();
-      setPcaps(data);
-      setPcapListError(null);
-      const importedPcap = data.find(
-        (pcap) => pcap.id === pendingImportedPcap.current,
-      );
-      if (importedPcap) {
-        pendingImportedPcap.current = null;
-        setSelectedPcap(importedPcap);
-        setActiveTab("pcaps");
-        setPage(1);
-      } else {
-        setSelectedPcap((current) => {
-          if (!current) return current;
-          return data.find((pcap) => pcap.id === current.id) ?? null;
-        });
-      }
-    } catch (error) {
-      setPcapListError((error as Error).message);
-    } finally {
-      setLoadingPcaps(false);
-    }
-  }, []);
-
   useEffect(() => {
-    void fetchPcaps();
-  }, [fetchPcaps]);
-
-  useEffect(() => {
-    if (
-      !pcaps.some(
-        (pcap) => pcap.status === "uploaded" || pcap.status === "parsing",
-      )
-    )
-      return;
-    const timer = window.setInterval(() => void fetchPcaps(), 2000);
-    return () => window.clearInterval(timer);
-  }, [fetchPcaps, pcaps]);
-
-  const fetchPackets = useCallback(async () => {
-    if (!selectedPcap || selectedPcap.status !== "parsed") {
-      setPackets([]);
-      setTotalPackets(0);
-      return;
-    }
-
-    setLoadingPackets(true);
-    try {
-      const data = await packetApi.listPackets(
-        selectedPcap.id,
-        page,
-        pageSize,
-        filters,
-      );
-      setPackets(data.items);
-      setTotalPackets(data.total);
-    } catch (error) {
-      addToast("error", dict.pcaps.uploadFailed, (error as Error).message);
-    } finally {
-      setLoadingPackets(false);
-    }
-  }, [addToast, dict.pcaps.uploadFailed, filters, page, selectedPcap]);
-
-  useEffect(() => {
-    void fetchPackets();
-  }, [fetchPackets]);
-
-  useEffect(() => {
+    if (activeTab !== "builder" || builderSchema.length) return;
     let cancelled = false;
+    setSchemaFailed(false);
     async function fetchBuilderSchema() {
       try {
         const schema = await packetApi.getBuilderSchema();
         if (!cancelled) setBuilderSchema(schema.layers);
       } catch (error) {
-        addToast("error", dict.builder.invalid, (error as Error).message);
+        if (!cancelled) {
+          setSchemaFailed(true);
+          addToast(
+            "error",
+            dict.builder.schemaFailed,
+            (error as Error).message,
+          );
+        }
       }
     }
 
@@ -544,7 +459,13 @@ export default function App() {
     return () => {
       cancelled = true;
     };
-  }, [addToast, dict.builder.invalid]);
+  }, [
+    activeTab,
+    builderSchema.length,
+    schemaAttempt,
+    addToast,
+    dict.builder.schemaFailed,
+  ]);
 
   useEffect(() => {
     if (activeTab !== "builder") return;
@@ -555,86 +476,53 @@ export default function App() {
       return;
     }
 
+    let active = true;
+    setPreviewLoading(true);
     const timer = window.setTimeout(async () => {
-      setPreviewLoading(true);
       setPreviewError(null);
       try {
-        setPreview(await packetApi.previewPacket(builderLayers));
+        const result = await packetApi.previewPacket(builderLayers);
+        if (active) setPreview(result);
       } catch (error) {
+        if (!active) return;
         setPreview(null);
-        setPreviewError((error as Error).message);
+        if (error instanceof ApiError && [400, 422].includes(error.status))
+          setPreviewError(error.message);
+        else
+          addToast(
+            "error",
+            dict.builder.previewFailed,
+            (error as Error).message,
+          );
       } finally {
-        setPreviewLoading(false);
+        if (active) setPreviewLoading(false);
       }
     }, 350);
 
-    return () => window.clearTimeout(timer);
-  }, [activeTab, builderLayers]);
+    return () => {
+      active = false;
+      window.clearTimeout(timer);
+    };
+  }, [activeTab, builderLayers, addToast, dict.builder.previewFailed]);
 
-  const uploadPcap = async (file: File) => {
-    setUploading(true);
-    setUploadError(null);
-    try {
-      const uploaded = await packetApi.uploadPcap(file);
-      setPcaps((current) => [uploaded, ...current]);
-      setSelectedPcap(uploaded);
-      setPage(1);
-      addToast("success", dict.pcaps.uploadedOk, dict.pcaps.uploadedMsg);
-    } catch (error) {
-      const message = (error as Error).message;
-      setUploadError(message);
-      addToast("error", dict.pcaps.uploadFailed, message);
-    } finally {
-      setUploading(false);
-    }
-  };
+  /** 详情请求固定当前文件和帧号，重试沿用相同的选择。 */
+  function openPacketDetail(index: number) {
+    if (!fileId) return;
+    setSelectedPacketIndex(index);
+    void detail.open(
+      () => packetApi.getPacketDetail(fileId, index),
+      (error) =>
+        addToast("error", t(dict.detail.title, { index }), error.message),
+    );
+  }
 
-  const confirmDeletePcap = async () => {
-    if (!deletePcapId) return;
+  const handleSendToBuilder = (packet: PacketDetail) => {
     try {
-      await packetApi.deletePcap(deletePcapId);
-      setPcaps((current) => current.filter((pcap) => pcap.id !== deletePcapId));
-      if (selectedPcap?.id === deletePcapId) {
-        setSelectedPcap(null);
-        setPackets([]);
-        setTotalPackets(0);
-      }
-      addToast("success", dict.pcaps.deleteOk, dict.pcaps.deleteMsg);
-    } catch (error) {
-      addToast("error", dict.pcaps.deleteTitle, (error as Error).message);
-    } finally {
-      setDeletePcapId(null);
-    }
-  };
-
-  const openPacketDetail = async (packetIndex: number) => {
-    if (!selectedPcap) return;
-    setSelectedPacketIndex(packetIndex);
-    setPacketDetail(null);
-    setLoadingDetail(true);
-    setDetailVisible(true);
-    try {
-      setPacketDetail(
-        await packetApi.getPacketDetail(selectedPcap.id, packetIndex),
-      );
-    } catch (error) {
-      addToast(
-        "error",
-        dict.detail.title.replace("{index}", String(packetIndex)),
-        (error as Error).message,
-      );
-    } finally {
-      setLoadingDetail(false);
-    }
-  };
-
-  const handleSendToBuilder = (detail: PacketDetail) => {
-    try {
-      const { layers, skippedLayers } = mapDetailToBuilderLayers(detail);
+      const { layers, skippedLayers } = mapDetailToBuilderLayers(packet);
       setBuilderLayers(layers);
       setEditingPacketIndex(null);
       setActiveTab("builder");
-      setDetailVisible(false);
+      detail.close();
       addToast("success", dict.actions.sendToBuilder, dict.builder.savedMsg);
       if (skippedLayers.length > 0) {
         addToast(
@@ -648,37 +536,28 @@ export default function App() {
     }
   };
 
-  const handleFollowStream = async (packetIndex: number) => {
-    if (!selectedPcap) return;
-    const pkt = packets.find((p) => p.index === packetIndex);
-    const proto = (pkt?.protocol || "TCP").toUpperCase();
-    setStreamProto(proto);
-    setStreamVisible(true);
-    setStreamLoading(true);
-    setStreamData(null);
-    try {
-      const data = await packetApi.followStream(selectedPcap.id, packetIndex);
-      setStreamData(data);
-    } catch (error) {
-      addToast("error", dict.actions.followStream, (error as Error).message);
-      setStreamVisible(false);
-    } finally {
-      setStreamLoading(false);
-    }
-  };
+  /** 会话窗口只显示所选帧对应的结果。 */
+  function handleFollowStream(index: number) {
+    if (!fileId) return;
+    setStreamProto(
+      (
+        packets.find((packet) => packet.index === index)?.protocol || "TCP"
+      ).toUpperCase(),
+    );
+    void stream.open(
+      () => packetApi.followStream(fileId, index),
+      (error) => addToast("error", dict.actions.followStream, error.message),
+    );
+  }
 
-  const openStats = async () => {
-    if (!selectedPcap) return;
-    setStatsVisible(true);
-    setLoadingStats(true);
-    try {
-      setStats(await packetApi.getStats(selectedPcap.id));
-    } catch (error) {
-      addToast("error", dict.stats.title, (error as Error).message);
-    } finally {
-      setLoadingStats(false);
-    }
-  };
+  /** 切换文件后不再复用旧文件的统计。 */
+  function openStats() {
+    if (fileId)
+      void stats.open(
+        () => packetApi.getStats(fileId),
+        (error) => addToast("error", dict.stats.title, error.message),
+      );
+  }
 
   const addLayer = (name: string) => {
     setBuilderLayers((current) => [
@@ -791,9 +670,10 @@ export default function App() {
       empty: dict.pcaps.empty,
       select: dict.pcaps.select,
       loadingList: dict.pcaps.loadingList,
-      listLoadFailed: dict.pcaps.listLoadFailed,
+      retry: dict.actions.retry,
+      noPackets: dict.pcaps.noPackets,
       loadingPackets: dict.pcaps.loadingPackets,
-      uploading: dict.pcaps.uploading,
+
       status: dict.pcaps.status,
       meta: dict.pcaps.meta,
       protocol: dict.filters.protocol,
@@ -807,182 +687,194 @@ export default function App() {
   );
 
   return (
-    <VeyGlassProvider glass={suiteTheme.glassEnabled}>
-      <div className="view-shell" data-page="packet-suite">
-        <div className="view-toolbar" data-ui="toolbar">
-          <div className="toolbar-left">
-            <VeyTabs
-              value={activeTab}
-              onChange={handleTabChange}
-              tabs={[
-                { name: "pcaps", label: dict.tabs.pcaps },
-                { name: "builder", label: dict.tabs.builder },
-              ]}
-            />
-          </div>
+    <div className="view-shell" data-page="packet-suite">
+      <div className="view-toolbar" data-ui="toolbar">
+        <div className="toolbar-left">
+          <VeyTabs
+            value={activeTab}
+            onChange={handleTabChange}
+            tabs={[
+              { name: "pcaps", label: dict.tabs.pcaps },
+              { name: "builder", label: dict.tabs.builder },
+            ]}
+          />
         </div>
-
-        <div className="view-content" data-slot="content">
-          {activeTab === "pcaps" ? (
-            <PcapExplorer
-              pcaps={pcaps}
-              loadingPcaps={loadingPcaps}
-              pcapListError={pcapListError}
-              uploading={uploading}
-              uploadError={uploadError}
-              selectedPcap={selectedPcap}
-              packets={packets}
-              loadingPackets={loadingPackets}
-              totalPackets={totalPackets}
-              page={page}
-              pageSize={pageSize}
-              filters={filters}
-              labels={pcapLabels}
-              onRefresh={fetchPcaps}
-              onUpload={uploadPcap}
-              onSelectPcap={(pcap) => {
-                setSelectedPcap(pcap);
-                setPage(1);
-              }}
-              onDeletePcap={setDeletePcapId}
-              onChangePage={setPage}
-              onChangeFilters={(nextFilters) => {
-                setFilters(nextFilters);
-                setPage(1);
-              }}
-              onOpenStats={openStats}
-              onOpenPacket={openPacketDetail}
-              onCloseUploadError={() => setUploadError(null)}
-            />
-          ) : (
-            <BuilderPanel
-              schema={builderSchema}
-              layers={builderLayers}
-              pendingPackets={builderPackets}
-              editingPacketIndex={editingPacketIndex}
-              selectedTemplate={selectedTemplate}
-              preview={preview}
-              previewError={previewError}
-              previewLoading={previewLoading}
-              outputFilename={outputFilename}
-              building={buildingPcap}
-              labels={{
-                ...dict.builder,
-                remove: dict.actions.remove,
-                edit: dict.actions.edit,
-                copy: dict.actions.copy,
-                moveUp: dict.actions.moveUp,
-                moveDown: dict.actions.moveDown,
-                savePacket: dict.actions.savePacket,
-                saveEdit: dict.actions.saveEdit,
-                compile: dict.actions.compile,
-                noHex: dict.detail.noHex,
-              }}
-              onAddLayer={addLayer}
-              onRemoveLayer={(index) =>
-                setBuilderLayers((current) =>
-                  current.filter((_, itemIndex) => itemIndex !== index),
-                )
-              }
-              onUpdateLayerField={updateLayerField}
-              onLoadTemplate={(template) => {
-                setSelectedTemplate(template);
-                if (templates[template])
-                  setBuilderLayers(cloneLayers(templates[template]));
-              }}
-              onSavePacket={saveBuilderPacket}
-              onEditPacket={(index) => {
-                setBuilderLayers(cloneLayers(builderPackets[index].layers));
-                setEditingPacketIndex(index);
-              }}
-              onCopyPacket={copyBuilderPacket}
-              onMovePacket={moveBuilderPacket}
-              onDeletePacket={(index) => {
-                setBuilderPackets((current) =>
-                  current.filter((_, itemIndex) => itemIndex !== index),
-                );
-                addToast("info", dict.builder.removed, dict.builder.removedMsg);
-              }}
-              onChangeOutputFilename={setOutputFilename}
-              onCompile={() => setExportVisible(true)}
-            />
-          )}
-        </div>
-
-        <PacketDetailDrawer
-          visible={detailVisible}
-          title={t(dict.detail.title, { index: selectedPacketIndex ?? "-" })}
-          loading={loadingDetail}
-          detail={packetDetail}
-          anomalies={
-            packets.find((p) => p.index === selectedPacketIndex)?.anomalies
-          }
-          labels={{
-            empty: dict.detail.empty,
-            summary: dict.detail.summary,
-            insights: dict.detail.insights,
-            insightsEmpty: dict.detail.insightsEmpty,
-            protocolTree: dict.detail.protocolTree,
-            hex: dict.detail.hex,
-            noHex: dict.detail.noHex,
-            close: dict.actions.close,
-            sendToBuilder: dict.actions.sendToBuilder,
-            followStream: dict.actions.followStream,
-            anomaliesLabel: dict.detail.anomalies,
-          }}
-          onClose={() => {
-            setDetailVisible(false);
-            setSelectedPacketIndex(null);
-            setPacketDetail(null);
-          }}
-          onSendToBuilder={handleSendToBuilder}
-          onFollowStream={handleFollowStream}
-        />
-
-        <StatsDialog
-          visible={statsVisible}
-          loading={loadingStats}
-          stats={stats}
-          themeKey={`${suiteTheme.resolvedTheme}:${suiteTheme.glassEnabled}`}
-          labels={{ ...dict.stats, close: dict.actions.close }}
-          onClose={() => setStatsVisible(false)}
-        />
-
-        <FollowStreamDialog
-          visible={streamVisible}
-          loading={streamLoading}
-          proto={streamProto}
-          data={streamData}
-          labels={{
-            ...dict.stream,
-            close: dict.actions.close,
-          }}
-          onClose={() => setStreamVisible(false)}
-        />
-
-        <VeyModal
-          visible={Boolean(deletePcapId)}
-          title={dict.pcaps.deleteTitle}
-          message={dict.pcaps.deleteConfirm}
-          confirmText={dict.actions.confirmDelete}
-          cancelText={dict.actions.cancel}
-          type="danger"
-          onConfirm={confirmDeletePcap}
-          onCancel={() => setDeletePcapId(null)}
-        />
-
-        <VeyModal
-          visible={exportVisible}
-          title={dict.builder.exportTitle}
-          message={t(dict.builder.exportConfirm, { name: outputFilename })}
-          confirmText={dict.actions.confirmExport}
-          cancelText={dict.actions.cancel}
-          onConfirm={compilePcap}
-          onCancel={() => setExportVisible(false)}
-        />
-
-        <VeyToast toasts={toasts} onClose={removeToast} />
       </div>
-    </VeyGlassProvider>
+
+      <div className="view-content" data-slot="content">
+        {activeTab === "pcaps" ? (
+          <PcapExplorer
+            pcaps={pcaps}
+            loadingPcaps={loadingPcaps}
+            listFailed={listFailed}
+            uploading={uploading}
+            pageFailed={pageFailed}
+            onRetryPage={retryPage}
+            selectedPcap={selectedPcap}
+            packets={packets}
+            loadingPackets={loadingPackets}
+            totalPackets={totalPackets}
+            page={page}
+            pageSize={pageSize}
+            filters={filters}
+            labels={pcapLabels}
+            onRefresh={() => void fetchPcaps()}
+            onUpload={uploadPcap}
+            onSelectPcap={selectPcap}
+            onDeletePcap={setDeletePcapId}
+            onChangePage={setPage}
+            onChangeFilters={(nextFilters) => {
+              setFilters(nextFilters);
+              setPage(1);
+            }}
+            onOpenStats={openStats}
+            onOpenPacket={openPacketDetail}
+          />
+        ) : schemaFailed ? (
+          <div className="packet-empty-wrap">
+            <VeyButton
+              data-ui="retry-schema"
+              onClick={() => retrySchema((n) => n + 1)}
+            >
+              {dict.actions.retry}
+            </VeyButton>
+          </div>
+        ) : (
+          <BuilderPanel
+            schema={builderSchema}
+            layers={builderLayers}
+            pendingPackets={builderPackets}
+            editingPacketIndex={editingPacketIndex}
+            selectedTemplate={selectedTemplate}
+            preview={preview}
+            previewError={previewError}
+            previewLoading={previewLoading}
+            outputFilename={outputFilename}
+            building={buildingPcap}
+            labels={{
+              ...dict.builder,
+              remove: dict.actions.remove,
+              edit: dict.actions.edit,
+              copy: dict.actions.copy,
+              moveUp: dict.actions.moveUp,
+              moveDown: dict.actions.moveDown,
+              savePacket: dict.actions.savePacket,
+              saveEdit: dict.actions.saveEdit,
+              compile: dict.actions.compile,
+              noHex: dict.detail.noHex,
+            }}
+            onAddLayer={addLayer}
+            onRemoveLayer={(index) =>
+              setBuilderLayers((current) =>
+                current.filter((_, itemIndex) => itemIndex !== index),
+              )
+            }
+            onUpdateLayerField={updateLayerField}
+            onLoadTemplate={(template) => {
+              setSelectedTemplate(template);
+              if (templates[template])
+                setBuilderLayers(cloneLayers(templates[template]));
+            }}
+            onSavePacket={saveBuilderPacket}
+            onEditPacket={(index) => {
+              setBuilderLayers(cloneLayers(builderPackets[index].layers));
+              setEditingPacketIndex(index);
+            }}
+            onCopyPacket={copyBuilderPacket}
+            onMovePacket={moveBuilderPacket}
+            onDeletePacket={(index) => {
+              setBuilderPackets((current) =>
+                current.filter((_, itemIndex) => itemIndex !== index),
+              );
+              addToast("info", dict.builder.removed, dict.builder.removedMsg);
+            }}
+            onChangeOutputFilename={setOutputFilename}
+            onCompile={() => setExportVisible(true)}
+          />
+        )}
+      </div>
+
+      <PacketDetailDrawer
+        visible={detail.visible}
+        onRetry={detail.retry}
+        title={t(dict.detail.title, { index: selectedPacketIndex ?? "-" })}
+        loading={detail.loading}
+        detail={detail.data}
+        anomalies={
+          packets.find((p) => p.index === selectedPacketIndex)?.anomalies
+        }
+        labels={{
+          loading: dict.detail.loading,
+          retry: dict.actions.retry,
+          summary: dict.detail.summary,
+          insights: dict.detail.insights,
+          insightsEmpty: dict.detail.insightsEmpty,
+          protocolTree: dict.detail.protocolTree,
+          hex: dict.detail.hex,
+          noHex: dict.detail.noHex,
+          close: dict.actions.close,
+          sendToBuilder: dict.actions.sendToBuilder,
+          followStream: dict.actions.followStream,
+          anomaliesLabel: dict.detail.anomalies,
+        }}
+        onClose={detail.close}
+        onSendToBuilder={handleSendToBuilder}
+        onFollowStream={handleFollowStream}
+      />
+
+      <StatsDialog
+        visible={stats.visible}
+        onRetry={stats.retry}
+        loading={stats.loading}
+        stats={stats.data}
+        labels={{
+          ...dict.stats,
+          retry: dict.actions.retry,
+          close: dict.actions.close,
+        }}
+        onClose={stats.close}
+      />
+
+      <FollowStreamDialog
+        visible={stream.visible}
+        onRetry={stream.retry}
+        loading={stream.loading}
+        proto={streamProto}
+        data={stream.data}
+        labels={{
+          ...dict.stream,
+          retry: dict.actions.retry,
+          close: dict.actions.close,
+        }}
+        onClose={stream.close}
+      />
+
+      <VeyModal
+        visible={Boolean(deletePcapId)}
+        title={dict.pcaps.deleteTitle}
+        message={dict.pcaps.deleteConfirm}
+        confirmText={dict.actions.confirmDelete}
+        cancelText={dict.actions.cancel}
+        type="danger"
+        onConfirm={confirmDeletePcap}
+        onCancel={() => setDeletePcapId(null)}
+      />
+
+      <VeyModal
+        visible={exportVisible}
+        title={dict.builder.exportTitle}
+        message={t(dict.builder.exportConfirm, { name: outputFilename })}
+        confirmText={dict.actions.confirmExport}
+        cancelText={dict.actions.cancel}
+        onConfirm={compilePcap}
+        onCancel={() => setExportVisible(false)}
+      />
+
+      <VeyToast
+        closeLabel={dict.actions.close}
+        toasts={toasts}
+        onClose={removeToast}
+      />
+    </div>
   );
 }

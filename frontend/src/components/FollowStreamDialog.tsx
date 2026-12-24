@@ -14,6 +14,11 @@ interface FollowStreamDialogProps {
   proto: string;
   data: FollowStreamResponse | null;
   labels: {
+    loading: string;
+    copyAll: string;
+    frame: string;
+    clientLabel: string;
+    serverLabel: string;
     title: string;
     client: string;
     server: string;
@@ -24,8 +29,10 @@ interface FollowStreamDialogProps {
     hex: string;
     packets: string;
     bytes: string;
+    retry: string;
     close: string;
   };
+  onRetry: () => void;
   onClose: () => void;
 }
 
@@ -103,6 +110,7 @@ export function FollowStreamDialog({
   proto,
   data,
   labels,
+  onRetry,
   onClose,
 }: FollowStreamDialogProps) {
   const [viewMode, setViewMode] = useState<"ascii" | "escaped" | "hex">(
@@ -129,8 +137,8 @@ export function FollowStreamDialog({
       .map((chunk) => {
         const prefix =
           chunk.direction === "client"
-            ? "[Client -> Server]"
-            : "[Server -> Client]";
+            ? `[${labels.clientLabel} -> ${labels.serverLabel}]`
+            : `[${labels.serverLabel} -> ${labels.clientLabel}]`;
         const text = renderChunkContent(chunk.data);
         return `${prefix}\n${text}\n`;
       })
@@ -173,8 +181,14 @@ export function FollowStreamDialog({
         )}
 
         {loading ? (
-          <VeyLoading loading text="Loading stream..." />
-        ) : !data || data.chunks.length === 0 ? (
+          <VeyLoading loading text={labels.loading} />
+        ) : !data ? (
+          <div className="packet-empty-wrap">
+            <VeyButton data-ui="retry-dialog" onClick={onRetry}>
+              {labels.retry}
+            </VeyButton>
+          </div>
+        ) : data.chunks.length === 0 ? (
           <VeyEmpty description={labels.empty} />
         ) : (
           <>
@@ -200,7 +214,7 @@ export function FollowStreamDialog({
                 </span>
               </div>
               <VeyButton type="secondary" size="small" onClick={handleCopy}>
-                Copy All
+                {labels.copyAll}
               </VeyButton>
             </div>
 
@@ -213,8 +227,8 @@ export function FollowStreamDialog({
                     className={`packet-stream-chunk packet-stream-chunk-${chunk.direction}`}
                   >
                     <div className="packet-stream-chunk-header">
-                      {isClient ? "Client" : "Server"} [Frame #
-                      {chunk.start_packet_index}
+                      {isClient ? labels.clientLabel : labels.serverLabel} [
+                      {labels.frame} #{chunk.start_packet_index}
                       {chunk.end_packet_index !== chunk.start_packet_index
                         ? `-${chunk.end_packet_index}`
                         : ""}

@@ -1,15 +1,7 @@
 name: Publish Docker Image
 
-run-name: "packet image ${{ inputs.version }}"
-
 on:
   workflow_dispatch:
-    inputs:
-      version:
-        description: Suite image version
-        required: true
-        default: 0.1.0-alpha.3
-        type: string
 
 permissions:
   contents: write
@@ -17,8 +9,6 @@ permissions:
 jobs:
   publish:
     runs-on: ubuntu-latest
-    env:
-      RELEASE_VERSION: ${{ inputs.version }}
     steps:
       - name: Checkout
         uses: actions/checkout@v7
@@ -26,15 +16,13 @@ jobs:
       - name: Validate release tag
         shell: bash
         run: |
-          if [[ ! "$RELEASE_VERSION" =~ ^[a-zA-Z0-9_][a-zA-Z0-9_.-]{0,127}$ ]]; then
-            echo "Invalid image version: $RELEASE_VERSION"
-            exit 1
-          fi
+          RELEASE_VERSION="$(./set-version.sh --print)"
+          echo "RELEASE_VERSION=$RELEASE_VERSION" >> "$GITHUB_ENV"
           git check-ref-format "refs/tags/$RELEASE_VERSION"
           REMOTE_TAG=$(git ls-remote --tags origin "refs/tags/$RELEASE_VERSION")
           if [[ -n "$REMOTE_TAG" ]]; then
             git fetch --no-tags origin "refs/tags/$RELEASE_VERSION:refs/tags/$RELEASE_VERSION"
-            if [[ "$(git rev-list -n 1 "$RELEASE_VERSION")" != "$(git rev-parse HEAD)" ]]; then
+            if [[ "$(git rev-list -n 1 "refs/tags/$RELEASE_VERSION")" != "$(git rev-parse HEAD)" ]]; then
               echo "Release tag already points to a different commit: $RELEASE_VERSION"
               exit 1
             fi
@@ -59,7 +47,7 @@ jobs:
           password: ${{ secrets.DOCKERHUB_TOKEN }}
 
       - name: Build image
-        run: ./build-image.sh "$RELEASE_VERSION"
+        run: ./build-image.sh
 
       - name: Push image
         run: docker push "veydeck/packet:$RELEASE_VERSION"

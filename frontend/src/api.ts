@@ -53,8 +53,8 @@ export function toApiUrl(path: string) {
 }
 
 export const packetApi = {
-  listPcaps() {
-    return requestJson<PcapFile[]>("/api/pcaps");
+  listPcaps(signal: AbortSignal) {
+    return requestJson<PcapFile[]>("/api/pcaps", { signal });
   },
 
   uploadPcap(file: File) {
@@ -67,12 +67,21 @@ export const packetApi = {
   },
 
   deletePcap(pcapId: string) {
-    return requestJson<{ message: string }>(`/api/pcaps/${encodeURIComponent(pcapId)}`, {
-      method: "DELETE",
-    });
+    return requestJson<{ message: string }>(
+      `/api/pcaps/${encodeURIComponent(pcapId)}`,
+      {
+        method: "DELETE",
+      },
+    );
   },
 
-  listPackets(pcapId: string, page: number, pageSize: number, filters: PacketFilters) {
+  listPackets(
+    pcapId: string,
+    page: number,
+    pageSize: number,
+    filters: PacketFilters,
+    signal: AbortSignal,
+  ) {
     const params = new URLSearchParams({
       page: String(page),
       page_size: String(pageSize),
@@ -83,6 +92,7 @@ export const packetApi = {
     if (filters.port) params.set("port", filters.port);
     return requestJson<PacketListResponse>(
       `/api/pcaps/${encodeURIComponent(pcapId)}/packets?${params.toString()}`,
+      { signal },
     );
   },
 
@@ -93,7 +103,9 @@ export const packetApi = {
   },
 
   getStats(pcapId: string) {
-    return requestJson<StatsData>(`/api/pcaps/${encodeURIComponent(pcapId)}/stats`);
+    return requestJson<StatsData>(
+      `/api/pcaps/${encodeURIComponent(pcapId)}/stats`,
+    );
   },
 
   followStream(pcapId: string, packetIndex: number) {

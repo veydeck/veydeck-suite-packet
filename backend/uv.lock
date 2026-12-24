@@ -442,7 +442,7 @@ wheels = [
 
 [[package]]
 name = "veydeck-packet"
-version = "0.1.0a3"
+version = "0.1.0a4"
 source = { virtual = "." }
 dependencies = [
     { name = "fastapi" },
@@ -468,7 +468,7 @@ requires-dist = [
     { name = "scapy", specifier = ">=2.7.0" },
     { name = "sqlalchemy", specifier = ">=2.0.51" },
     { name = "uvicorn", specifier = ">=0.49.0" },
-    { name = "veydeck-suite-runtime-sdk", specifier = "==0.1.0" },
+    { name = "veydeck-suite-runtime-sdk", specifier = "==0.2.0" },
 ]
 
 [package.metadata.requires-dev]
@@ -479,12 +479,12 @@ dev = [
 
 [[package]]
 name = "veydeck-suite-runtime-sdk"
-version = "0.1.0"
+version = "0.2.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "httpx" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/13/ab/8e2006112d85269c416551b8a6108621995fb167b44f931d786fdf88ed12/veydeck_suite_runtime_sdk-0.1.0.tar.gz", hash = "sha256:598ca303ce75da5ab779ab7c40d30d6803682444cbda9d839bf2ec9c7a28e958", size = 29116, upload-time = "2026-12-17T07:27:42.146Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/2b/95/ba46919d51e93b3fcf0e180a5833ddbf443872774be10d9f4fb36d2deaf0/veydeck_suite_runtime_sdk-0.2.0.tar.gz", hash = "sha256:5745bbce0447dc6220af38e3704fdc043209d242384fc671f7d37873fb8c86a3", size = 29046, upload-time = "2026-12-21T14:16:44.24Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/d6/df/9fe4d50a5516225b99bf1aa434244c0236b60fc9965ef8ebdf93e68aff3d/veydeck_suite_runtime_sdk-0.1.0-py3-none-any.whl", hash = "sha256:0547ac3da8387f5e40a7b348a267c70b7bba16a25d04309a7d58a1a1606056d5", size = 8790, upload-time = "2026-12-17T07:27:41.137Z" },
+    { url = "https://files.pythonhosted.org/packages/fb/4e/863e61dd282d28d3f04b942a0e189e98994315820ce43c2876fad006cdd8/veydeck_suite_runtime_sdk-0.2.0-py3-none-any.whl", hash = "sha256:8913992093515d8fd4d1d628e2645493f2756bbb12084bd7b025ff0c91e8fe66", size = 8570, upload-time = "2026-12-21T14:16:43.136Z" },
 ]

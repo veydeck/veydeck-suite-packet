@@ -1,8 +1,7 @@
+import { useRef } from "react";
 import {
-  VeyAlert,
   VeyButton,
   VeyEmpty,
-  VeyGlassSurface,
   VeyInput,
   VeyLoading,
   VeyPagination,
@@ -24,9 +23,9 @@ import { ResizableWorkspace } from "./ResizableWorkspace";
 interface PcapExplorerProps {
   pcaps: PcapFile[];
   loadingPcaps: boolean;
-  pcapListError: string | null;
+  listFailed: boolean;
   uploading: boolean;
-  uploadError: string | null;
+  pageFailed: boolean;
   selectedPcap: PcapFile | null;
   packets: PacketSummary[];
   loadingPackets: boolean;
@@ -45,9 +44,9 @@ interface PcapExplorerProps {
     empty: string;
     select: string;
     loadingList: string;
-    listLoadFailed: string;
+    retry: string;
     loadingPackets: string;
-    uploading: string;
+    noPackets: string;
     status: Record<PcapFile["status"], string>;
     meta: string;
     protocol: string;
@@ -65,7 +64,7 @@ interface PcapExplorerProps {
   onChangeFilters: (filters: PacketFilters) => void;
   onOpenStats: () => void;
   onOpenPacket: (packetIndex: number) => void;
-  onCloseUploadError: () => void;
+  onRetryPage: () => void;
 }
 
 const statusTagType: Record<
@@ -98,9 +97,9 @@ const protocolOptions = [
 export function PcapExplorer({
   pcaps,
   loadingPcaps,
-  pcapListError,
+  listFailed,
   uploading,
-  uploadError,
+  pageFailed,
   selectedPcap,
   packets,
   loadingPackets,
@@ -117,10 +116,28 @@ export function PcapExplorer({
   onChangeFilters,
   onOpenStats,
   onOpenPacket,
-  onCloseUploadError,
+  onRetryPage,
 }: PcapExplorerProps) {
+  const fileInput = useRef<HTMLInputElement>(null);
   const columns: VeyTableColumn<PacketSummary>[] = [
-    { prop: "index", label: labels.table.index, width: 76, align: "center" },
+    {
+      prop: "index",
+      label: labels.table.index,
+      width: 76,
+      align: "center",
+      renderCell: (row) => (
+        <VeyButton
+          size="small"
+          data-ui="packet-index"
+          onClick={(event) => {
+            event.stopPropagation();
+            onOpenPacket(row.index);
+          }}
+        >
+          {row.index}
+        </VeyButton>
+      ),
+    },
     {
       prop: "timestamp",
       label: labels.table.time,
@@ -178,72 +195,79 @@ export function PcapExplorer({
       dataUi="pcap-explorer"
       storageKey="packet-explorer-split"
       left={
-        <VeyGlassSurface className="packet-side-panel" data-slot="pcap-library">
+        <section className="packet-side-panel" data-slot="pcap-library">
           <div className="packet-panel-title-row">
             <h3 className="packet-panel-title">{labels.uploaded}</h3>
             <div className="packet-actions">
-              <VeyButton type="secondary" size="small" onClick={onRefresh}>
+              <VeyButton
+                type="secondary"
+                size="small"
+                data-ui="refresh-files"
+                onClick={onRefresh}
+              >
                 {labels.refresh}
               </VeyButton>
-              <VeyGlassSurface
-                as="label"
-                profile="control"
-                className={`packet-upload-button vl-button vl-button--secondary vl-button--small ${
-                  uploading ? "is-disabled" : ""
-                }`}
+              <VeyButton
+                type="secondary"
+                size="small"
+                data-ui="upload-file"
+                loading={uploading}
+                onClick={() => fileInput.current?.click()}
               >
-                <span className="vl-button-content">{labels.upload}</span>
-                <input
-                  className="file-input-cover"
-                  type="file"
-                  accept=".pcap,.pcapng"
-                  disabled={uploading}
-                  onChange={(event) => {
-                    const file = event.target.files?.[0];
-                    if (file) onUpload(file);
-                    event.currentTarget.value = "";
-                  }}
-                />
-              </VeyGlassSurface>
+                {labels.upload}
+              </VeyButton>
+              <input
+                ref={fileInput}
+                hidden
+                data-ui="pcap-file"
+                type="file"
+                accept=".pcap,.pcapng"
+                disabled={uploading}
+                onChange={(event) => {
+                  const file = event.target.files?.[0];
+                  if (file) onUpload(file);
+                  event.currentTarget.value = "";
+                }}
+              />
             </div>
           </div>
 
-          {uploadError ? (
-            <VeyAlert
-              type="error"
-              description={uploadError}
-              closable
-              onClose={onCloseUploadError}
-            />
-          ) : null}
-          {uploading ? (
-            <VeyAlert type="info" description={labels.uploading} />
-          ) : null}
-          {pcapListError ? (
-            <VeyAlert
-              type="warning"
-              description={`${labels.listLoadFailed} (${pcapListError})`}
-            />
-          ) : null}
-
-          <div className="packet-file-list">
-            {loadingPcaps && pcaps.length === 0 ? (
+          <div className="packet-file-list" data-ui="pcap-files">
+            {listFailed && pcaps.length === 0 ? (
+              <div className="packet-empty-wrap">
+                <VeyButton
+                  data-ui="retry-files"
+                  loading={loadingPcaps}
+                  onClick={onRefresh}
+                >
+                  {labels.retry}
+                </VeyButton>
+              </div>
+            ) : loadingPcaps && pcaps.length === 0 ? (
               <VeyLoading loading text={labels.loadingList} />
             ) : pcaps.length === 0 ? (
-              <VeyEmpty description={labels.empty} />
+              <div className="packet-empty-wrap">
+                <VeyEmpty description={labels.empty} />
+              </div>
             ) : (
               pcaps.map((pcap) => (
                 <div
                   className={`packet-file-item ${selectedPcap?.id === pcap.id ? "is-active" : ""}`}
                   aria-disabled={pcap.status !== "parsed"}
                   key={pcap.id}
+                  data-ui="pcap-item"
+                  aria-pressed={selectedPcap?.id === pcap.id}
                   role="button"
                   tabIndex={pcap.status === "parsed" ? 0 : -1}
                   onClick={() => {
                     if (pcap.status === "parsed") onSelectPcap(pcap);
                   }}
                   onKeyDown={(event) => {
-                    if (pcap.status !== "parsed") return;
+                    if (
+                      event.target !== event.currentTarget ||
+                      pcap.status !== "parsed"
+                    )
+                      return;
                     if (event.key === "Enter" || event.key === " ") {
                       event.preventDefault();
                       onSelectPcap(pcap);
@@ -251,7 +275,10 @@ export function PcapExplorer({
                   }}
                 >
                   <div className="packet-file-main">
-                    <span className="packet-file-name">
+                    <span
+                      className="packet-file-name"
+                      title={pcap.original_filename}
+                    >
                       {pcap.original_filename}
                     </span>
                     <span className="packet-file-meta">
@@ -285,17 +312,23 @@ export function PcapExplorer({
               ))
             )}
           </div>
-        </VeyGlassSurface>
+        </section>
       }
       right={
-        <VeyGlassSurface className="packet-main-panel" data-slot="packet-list">
-          {!selectedPcap ? (
+        <section className="packet-main-panel" data-slot="packet-list">
+          {selectedPcap?.status !== "parsed" ? (
             <div className="packet-empty-wrap">
-              <VeyEmpty description={labels.select} />
+              <VeyEmpty
+                description={
+                  selectedPcap
+                    ? labels.status[selectedPcap.status]
+                    : labels.select
+                }
+              />
             </div>
           ) : (
             <>
-              <div className="packet-filter-bar">
+              <div className="packet-filter-bar" data-ui="packet-filters">
                 <VeySelect
                   value={filters.protocol}
                   onChange={(value) =>
@@ -304,6 +337,7 @@ export function PcapExplorer({
                       protocol: String(value ?? ""),
                     })
                   }
+                  aria-label={labels.protocol}
                   placeholder={labels.protocol}
                   options={[
                     { label: labels.allProtocols, value: "" },
@@ -315,6 +349,7 @@ export function PcapExplorer({
                   onChange={(value) =>
                     onChangeFilters({ ...filters, srcIp: value })
                   }
+                  aria-label={labels.srcIp}
                   placeholder={labels.srcIp}
                 />
                 <VeyInput
@@ -322,6 +357,7 @@ export function PcapExplorer({
                   onChange={(value) =>
                     onChangeFilters({ ...filters, dstIp: value })
                   }
+                  aria-label={labels.dstIp}
                   placeholder={labels.dstIp}
                 />
                 <VeyInput
@@ -329,6 +365,7 @@ export function PcapExplorer({
                   onChange={(value) =>
                     onChangeFilters({ ...filters, port: value })
                   }
+                  aria-label={labels.port}
                   placeholder={labels.port}
                 />
                 <VeyButton
@@ -349,6 +386,8 @@ export function PcapExplorer({
                   <VeyButton
                     type="secondary"
                     size="small"
+                    data-ui="open-stats"
+                    disabled={selectedPcap.status !== "parsed"}
                     onClick={onOpenStats}
                   >
                     {labels.stats}
@@ -367,6 +406,8 @@ export function PcapExplorer({
 
               <div
                 className="packet-table-shell"
+                data-ui="packet-table"
+                aria-busy={loadingPackets}
                 onClick={(event) => {
                   const rowElement = (event.target as HTMLElement).closest(
                     ".vl-table-row",
@@ -379,19 +420,31 @@ export function PcapExplorer({
                   if (packet) onOpenPacket(packet.index);
                 }}
               >
-                {loadingPackets ? (
+                {pageFailed && !packets.length ? (
+                  <div className="packet-empty-wrap">
+                    <VeyButton data-ui="retry-packets" onClick={onRetryPage}>
+                      {labels.retry}
+                    </VeyButton>
+                  </div>
+                ) : loadingPackets && !packets.length ? (
                   <VeyLoading loading text={labels.loadingPackets} />
                 ) : (
                   <VeyTable
+                    rowKey="index"
+                    emptyText={labels.noPackets}
                     data={packets}
                     columns={columns}
                     border
-                    glass={false}
                   />
                 )}
               </div>
 
               <div className="packet-pagination">
+                {pageFailed && packets.length > 0 && (
+                  <VeyButton data-ui="retry-packets" onClick={onRetryPage}>
+                    {labels.retry}
+                  </VeyButton>
+                )}
                 <VeyPagination
                   currentPage={page}
                   totalPages={Math.ceil(totalPackets / pageSize) || 1}
@@ -400,7 +453,7 @@ export function PcapExplorer({
               </div>
             </>
           )}
-        </VeyGlassSurface>
+        </section>
       }
     />
   );
