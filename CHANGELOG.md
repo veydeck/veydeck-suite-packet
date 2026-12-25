@@ -9,6 +9,7 @@
 
 ### Changed
 
+- 加快含 VLAN、QinQ 和 IPv6 报文的抓包解析，改进 HTTP 与 DNS 识别，减少将 DNS 误判为 TLS 的情况。
 - PCAP 和 PCAPNG 单文件上限提高到 512 MiB。通过文件管理器导入大文件时需要同步更新 Veydeck Agent。
 - 大文件按需读取详情，长会话支持分段查看和复制。升级后会保留已有抓包文件并自动重新解析。
 

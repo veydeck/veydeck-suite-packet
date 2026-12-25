@@ -482,3 +482,50 @@ def test_upgrade_preserves_indexed_capture(service):
         index["name"] == "uq_pcap_source"
         for index in inspect(engine).get_indexes("pcap_files")
     )
+
+
+def test_mixed_capture_metrics_and_details(service, caplog):
+    """混合文件应能按协议检索，按原偏移取详情，并为每次解析记录独立的聚合指标。"""
+    from scapy.layers.inet6 import IPv6
+    from scapy.layers.l2 import ARP, Dot1AD, Dot1Q
+
+    app, db = service
+    ether = Ether(src="00:01:02:03:04:05", dst="00:06:07:08:09:0a")
+    tagged = bytes(
+        ether
+        / Dot1AD(vlan=25)
+        / Dot1Q(vlan=17)
+        / IPv6(src="2001:db8::1", dst="2001:db8::2")
+        / TCP(sport=32000, dport=80, flags="PA")
+        / b"GET / HTTP/1.1\r\n\r\n"
+    )
+    slow = bytes(
+        ether / ARP(hwsrc="00:01:02:03:04:05", psrc="192.0.2.1", pdst="192.0.2.2")
+    )
+    caplog.set_level("INFO", logger=parser.__name__)
+    url = upload(app, capture(slow, tagged, datagram()))
+    assert parser.parse_next(db, Event())
+    rows = call(app, "GET", url + "/packets?protocol=HTTP").json()
+    assert rows["total"] == 1 and rows["items"][0]["index"] == 2
+    assert call(app, "GET", url + "/packets/2").json()["hex"] == tagged.hex()
+    assert call(app, "GET", url + "/stats").json()["protocol_distribution"] == {
+        "ARP": 1,
+        "HTTP": 1,
+        "UDP": 1,
+    }
+    upload(app, capture(datagram()))
+    assert parser.parse_next(db, Event())
+    messages = [
+        r.getMessage()
+        for r in caplog.records
+        if r.getMessage().startswith("pcap_parse_metrics ")
+    ]
+    assert len(messages) == 2
+    assert "frames=3 fast=2 scapy=1 fast_pct=66.67" in messages[0]
+    assert "frames=1 fast=1 scapy=0 fast_pct=100.00" in messages[1]
+    for message in messages:
+        assert "2001:db8" not in message and "GET /" not in message
+        metrics = dict(part.split("=") for part in message.split()[1:])
+        for key in ("summary_s", "write_s", "stats_s", "elapsed_s", "packets_per_s"):
+            assert float(metrics[key]) >= 0
+        assert float(metrics["packets_per_s"]) > 0

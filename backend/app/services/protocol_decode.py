@@ -2,6 +2,7 @@ import hashlib
 import struct
 from typing import Any
 
+from scapy.layers.dns import DNS
 from scapy.layers.inet import TCP, UDP
 from scapy.packet import Packet
 
@@ -355,6 +356,9 @@ def decode_http2(payload: bytes) -> dict[str, Any] | None:
 
 
 def decode_application_protocols(pkt: Packet) -> list[dict[str, Any]]:
+    """已解出的 DNS 层保留完整字段，避免将事务号的高字节误识别为 TLS 记录类型。"""
+    if DNS in pkt:
+        return []
     payload = None
     ports: set[int] = set()
 

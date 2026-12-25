@@ -3,8 +3,11 @@ from typing import Literal
 from scapy.config import conf
 from scapy.layers.inet import IP, TCP, UDP
 from scapy.layers.inet6 import IPv6
-from scapy.layers.l2 import Ether
-from scapy.packet import Packet, Padding
+from scapy.layers.l2 import Dot1AD, Ether
+from scapy.packet import Packet, Padding, bind_bottom_up
+
+# 部分设备以 0x9100 标记外层 VLAN，按需查看详情或追踪会话时也要解开这层封装。
+bind_bottom_up(Ether, Dot1AD, type=0x9100)
 
 TransportProtocol = Literal["TCP", "UDP"]
 

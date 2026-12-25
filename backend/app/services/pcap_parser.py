@@ -15,7 +15,7 @@ from app.core.config import settings
 from app.db.session import SessionLocal
 from app.models.models import PacketSummary, PcapFile
 from app.services.capture_reader import CaptureError, frames
-from app.services.frame_summary import TcpHistory, summarize
+from app.services.frame_summary import SummaryCounts, TcpHistory, summarize
 from app.services.operation_audit import emit, pcap_event
 from app.services.statistics import snapshot
 
@@ -93,6 +93,19 @@ def parse_next(db: Session, stop: Event) -> bool:
         return True
     db.commit()
     started = monotonic()
+    counts = SummaryCounts()
+    summary_s = write_s = stats_s = 0.0
+    state = "interrupted"
+
+    def publish(position: int, **fields) -> bool:
+        """单独计量批量写入与事务提交时间，避免混入解码和末尾统计。"""
+        nonlocal write_s
+        before = monotonic()
+        try:
+            return _publish(db, file_id, batch, count, position, started, **fields)
+        finally:
+            write_s += monotonic() - before
+
     try:
         require_space()
         # 分批清理上次中断的索引，避免一次事务阻塞其他文件的上传和取消。
@@ -125,17 +138,12 @@ def parse_next(db: Session, stop: Event) -> bool:
             for count, frame in enumerate(frames(path), 1):
                 if stop.is_set():
                     return True
-                batch.append(summarize(file_key, count, frame, history))
+                before = monotonic()
+                batch.append(summarize(file_key, count, frame, history, counts))
+                summary_s += monotonic() - before
                 if len(batch) >= settings.BATCH_SIZE or monotonic() - last >= 1:
                     require_space()
-                    if not _publish(
-                        db,
-                        file_id,
-                        batch,
-                        count,
-                        frame.offset + len(frame.data),
-                        started,
-                    ):
+                    if not publish(frame.offset + len(frame.data)):
                         return True
                     last = monotonic()
 
@@ -144,18 +152,19 @@ def parse_next(db: Session, stop: Event) -> bool:
             if batch:
                 require_space()
                 position = batch[-1]["file_offset"] + batch[-1]["length"]
-                if not _publish(db, file_id, batch, count, position, started):
+                if not publish(position):
                     return True
             raise
 
         require_space()
-        if not _publish(db, file_id, batch, count, size, started):
+        if not publish(size):
             return True
+        before = monotonic()
         stats = json.dumps(snapshot(db, file_key, count))
-        if not _publish(
-            db, file_id, [], count, size, started, status="parsed", stats_json=stats
-        ):
+        stats_s = monotonic() - before
+        if not publish(size, status="parsed", stats_json=stats):
             return True
+        state = "parsed"
     except Exception as error:
         db.rollback()
         logger.exception("解析文件 %s 失败", file_id)
@@ -191,6 +200,24 @@ def parse_next(db: Session, stop: Event) -> bool:
                 )
             )
         return True
+    finally:
+        elapsed = monotonic() - started
+        processed = counts.fast + counts.scapy
+        logger.info(
+            "pcap_parse_metrics id=%s state=%s frames=%d fast=%d scapy=%d fast_pct=%.2f "
+            "summary_s=%.4f write_s=%.4f stats_s=%.4f elapsed_s=%.4f packets_per_s=%.1f",
+            file_id,
+            state,
+            processed,
+            counts.fast,
+            counts.scapy,
+            100 * counts.fast / processed if processed else 0,
+            summary_s,
+            write_s,
+            stats_s,
+            elapsed,
+            processed / elapsed if elapsed else 0,
+        )
     emit(
         pcap_event(
             "pcap_parse_succeeded",

@@ -1,4 +1,4 @@
-"""在临时目录中生成离线 TCP 或 UDP 样本，通过 ASGI 流式上传并验证队列、统计和末页。"""
+"""在临时目录中处理只读抓包或生成离线 TCP、UDP 样本，通过 ASGI 流式上传并验证队列、统计和末页。"""
 
 import argparse
 import asyncio
@@ -74,15 +74,26 @@ def generate(path: Path, size: int, length: int, tcp: bool = False) -> int:
     return count
 
 
-async def run(root: Path, size: int, length: int, tcp: bool):
+async def run(
+    root: Path, size: int, length: int, tcp: bool, source: Path | None = None
+):
     """测量解析期间进程驻留峰值、落盘体积与全文件查询响应。"""
     token = root / "test-entry"
     token.write_text("test-only")
     os.environ.update(DATA_ROOT=str(root), VEYDECK_ENTRY_TOKEN_FILE=str(token))
     from app.main import app
 
-    path = root / "sample.pcap"
-    expected = generate(path, size, length, tcp)
+    if source is None:
+        path = root / "sample.pcap"
+        expected = generate(path, size, length, tcp)
+    else:
+        from app.services.capture_reader import frames
+
+        path = source
+        size = path.stat().st_size
+        expected = sum(1 for _ in frames(path))
+        if not expected:
+            raise ValueError("样本中没有数据包")
     print("samples", expected, flush=True)
     async with (
         app.router.lifespan_context(app),
@@ -130,9 +141,12 @@ async def run(root: Path, size: int, length: int, tcp: bool):
         assert detail["index"] == expected
         decoded = perf_counter()
         stats = (await client.get(url + "/stats")).raise_for_status().json()
-        assert stats["protocol_distribution"] == {("TCP" if tcp else "UDP"): expected}
+        distribution = stats["protocol_distribution"]
+        assert sum(distribution.values()) == expected
+        if source is None:
+            assert distribution == {("TCP" if tcp else "UDP"): expected}
         aggregated = perf_counter()
-        if size == 512 * 1024**2:
+        if source is None and size == 512 * 1024**2:
             with path.open("ab") as target:
                 target.write(b"x")
             with path.open("rb") as file:
@@ -144,14 +158,16 @@ async def run(root: Path, size: int, length: int, tcp: bool):
             json.dumps(
                 dict(
                     frames=expected,
-                    frame_size=length,
+                    frame_size=length if source is None else None,
+                    protocols=distribution,
+                    parser_s=state["elapsed_seconds"],
                     file_bytes=size,
                     upload_s=submitted - start,
                     parse_s=parsed - submitted,
                     last_page_ms=1000 * (listed - parsed),
                     detail_ms=1000 * (decoded - listed),
                     stats_ms=1000 * (aggregated - decoded),
-                    transport="TCP" if tcp else "UDP",
+                    transport=("TCP" if tcp else "UDP") if source is None else None,
                     max_rss_mib=resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
                     / 1024,
                     sqlite_mib=sum(p.stat().st_size for p in root.glob("packet.db*"))
@@ -167,12 +183,29 @@ if __name__ == "__main__":
     cli.add_argument("--length", type=int, choices=(64, 496, 1500), default=496)
     cli.add_argument("--mib", type=int, default=512)
     cli.add_argument("--tcp", action="store_true")
+    cli.add_argument(
+        "--input", type=Path, help="只读已有 PCAP 或 PCAPNG，跳过合成及超限测试"
+    )
     args = cli.parse_args()
     if not 1 <= args.mib <= 512:
         cli.error("文件大小必须在 1 到 512 MiB 之间")
+    if args.input is not None and (
+        not args.input.is_file()
+        or args.input.suffix.lower() not in {".pcap", ".pcapng"}
+        or not 0 < args.input.stat().st_size <= 512 * 1024**2
+    ):
+        cli.error("需要 512 MiB 以内的非空 PCAP 或 PCAPNG 文件")
     with TemporaryDirectory(prefix="pcap-bench-") as directory:
         with (
             patch.dict(os.environ, {"DATA_ROOT": directory}),
             patch("app.services.operation_audit._emit"),
         ):
-            asyncio.run(run(Path(directory), args.mib * 1024**2, args.length, args.tcp))
+            asyncio.run(
+                run(
+                    Path(directory),
+                    args.mib * 1024**2,
+                    args.length,
+                    args.tcp,
+                    args.input,
+                )
+            )
