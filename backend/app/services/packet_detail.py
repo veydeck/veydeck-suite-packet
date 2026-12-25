@@ -1,6 +1,7 @@
 import logging
 from typing import Any
 
+from scapy.layers.inet import TCP, UDP
 from scapy.packet import Packet
 
 from app.services.packet_utils import parse_raw_packet
@@ -45,6 +46,35 @@ def scapy_value_to_json(value: Any) -> Any:
     return str(value)
 
 
+def _transport_payload_range(pkt: Packet, frame: bytes) -> dict[str, int] | None:
+    """定位首个 TCP/UDP 的原始载荷，避免从已解压或拆分的应用层重新序列化。"""
+    offset = 0
+    layer = pkt
+    while layer and type(layer) not in (TCP, UDP):
+        # 逐层累计实际解码的头长，包含链路封装、IP 选项和 IPv6 扩展头。
+        header = layer.raw_packet_cache
+        if header is None:
+            return None
+        offset += len(header)
+        layer = layer.payload
+
+    if not layer or not frame.startswith(layer.original, offset):
+        return None
+
+    # IP 解码已从传输层 original 中分离链路填充。截短帧只保留实际捕获的字节。
+    length = len(layer.original)
+    if isinstance(layer, TCP):
+        header_length = layer.dataofs * 4
+        if header_length < 20:
+            return None
+    else:
+        header_length = 8
+        length = min(length, layer.len)
+    if header_length > length:
+        return None
+    return {"offset": offset + header_length, "length": length - header_length}
+
+
 def packet_to_detail(
     index: int, raw_packet: bytes, linktype: int | None = None
 ) -> dict:
@@ -71,5 +101,6 @@ def packet_to_detail(
         "length": len(raw_packet),
         "layers": layers,
         "hex": raw_packet.hex(),
+        "transport_payload": _transport_payload_range(pkt, raw_packet),
         "protocol_insights": decode_application_protocols(pkt),
     }

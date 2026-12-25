@@ -63,12 +63,20 @@ class ProtocolInsight(BaseModel):
     fields: Dict[str, Any]
 
 
+class TransportPayloadRange(BaseModel):
+    """原始帧中传输层载荷的起始位置与实际捕获长度，单位均为字节。"""
+
+    offset: int
+    length: int
+
+
 class PacketDetailResponse(BaseModel):
     index: int
     summary: str
     length: int
     layers: List[PacketLayer]
     hex: str
+    transport_payload: TransportPayloadRange | None
     protocol_insights: List[ProtocolInsight] = []
 
 

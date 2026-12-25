@@ -2,6 +2,7 @@ import { suiteBridge } from "./suiteBridge";
 import { useEffectEvent, useEffect, useMemo, useState } from "react";
 import { VeyButton, VeyModal, VeyTabs, VeyToast } from "@veydeck/react";
 import { ApiError, packetApi, toApiUrl } from "./api";
+import { mapDetailToBuilderLayers } from "./packetToBuilder";
 import { BuilderPanel } from "./components/BuilderPanel";
 import { PacketDetailDrawer } from "./components/PacketDetailDrawer";
 import { PcapExplorer } from "./components/PcapExplorer";
@@ -155,215 +156,6 @@ const templates: Record<string, LayerSpec[]> = {
     },
   ],
 };
-
-const layerNameMap: Record<string, string> = {
-  Ethernet: "Ether",
-  "802.1Q": "Dot1Q",
-  ARP: "ARP",
-  IP: "IP",
-  IPv6: "IPv6",
-  TCP: "TCP",
-  UDP: "UDP",
-  ICMP: "ICMP",
-  DNS: "DNS",
-  "DNS Question Record": "DNSQR",
-  Raw: "Raw",
-  Padding: "Padding",
-};
-
-const allowedFields: Record<string, string[]> = {
-  Ether: ["src", "dst"],
-  Dot1Q: ["vlan", "prio", "type"],
-  ARP: ["op", "hwsrc", "hwdst", "psrc", "pdst"],
-  IP: ["src", "dst", "ttl"],
-  IPv6: ["src", "dst"],
-  TCP: ["sport", "dport", "flags", "seq", "ack"],
-  UDP: ["sport", "dport"],
-  ICMP: ["type", "code", "id", "seq"],
-  DNS: ["id", "qr", "rd"],
-  DNSQR: ["qname", "qtype"],
-  Raw: ["load"],
-  Padding: ["load"],
-};
-
-const arpOpAliases: Record<string, string> = {
-  "1": "who-has",
-  "who-has": "who-has",
-  "2": "is-at",
-  "is-at": "is-at",
-};
-
-const dnsQtypeAliases: Record<string, string> = {
-  "1": "A",
-  A: "A",
-  "5": "CNAME",
-  CNAME: "CNAME",
-  "15": "MX",
-  MX: "MX",
-  "16": "TXT",
-  TXT: "TXT",
-  "28": "AAAA",
-  AAAA: "AAAA",
-};
-
-const tcpFlagsByBit: Array<[number, string]> = [
-  [0x01, "F"],
-  [0x02, "S"],
-  [0x04, "R"],
-  [0x08, "P"],
-  [0x10, "A"],
-  [0x20, "U"],
-  [0x40, "E"],
-  [0x80, "C"],
-];
-
-function normalizeTcpFlags(value: string) {
-  const numeric = Number(value);
-  if (!Number.isInteger(numeric)) return value;
-  const flags = tcpFlagsByBit
-    .filter(([bit]) => (numeric & bit) !== 0)
-    .map(([, flag]) => flag)
-    .join("");
-  return flags || "";
-}
-
-function normalizeBuilderField(
-  layerName: string,
-  field: string,
-  value: unknown,
-) {
-  const text = String(value);
-  if (layerName === "ARP" && field === "op") {
-    return arpOpAliases[text] ?? text;
-  }
-  if (layerName === "DNSQR" && field === "qtype") {
-    return dnsQtypeAliases[text.toUpperCase()] ?? text;
-  }
-  if (layerName === "TCP" && field === "flags") {
-    return normalizeTcpFlags(text);
-  }
-  return text;
-}
-
-function bytesToEscapedString(bytes: number[]): string {
-  return bytes
-    .map((byte) => {
-      if (byte === 9) return "\\t";
-      if (byte === 10) return "\\n";
-      if (byte === 13) return "\\r";
-      if (byte === 92) return "\\\\";
-      if (byte >= 32 && byte < 127) return String.fromCharCode(byte);
-      return `\\x${byte.toString(16).padStart(2, "0")}`;
-    })
-    .join("");
-}
-
-function hexToBytes(hex: string): number[] {
-  const normalized = hex.replace(/[^0-9a-f]/gi, "");
-  const bytes: number[] = [];
-  for (let i = 0; i + 1 < normalized.length; i += 2) {
-    bytes.push(parseInt(normalized.slice(i, i + 2), 16));
-  }
-  return bytes;
-}
-
-function numberField(value: unknown): number | null {
-  const parsed = Number(value);
-  return Number.isFinite(parsed) ? parsed : null;
-}
-
-function extractTransportPayload(detail: PacketDetail): string | null {
-  const bytes = hexToBytes(detail.hex);
-  if (bytes.length === 0) return null;
-
-  let offset = 0;
-  if (detail.layers[0]?.name === "Ethernet") {
-    offset += 14;
-  }
-
-  for (const layer of detail.layers) {
-    if (layer.name === "802.1Q") {
-      offset += 4;
-    }
-  }
-
-  const networkOffset = offset;
-  let packetEnd = bytes.length;
-  const ipLayer = detail.layers.find((layer) => layer.name === "IP");
-  const ipv6Layer = detail.layers.find((layer) => layer.name === "IPv6");
-  if (ipLayer) {
-    const ipTotalLength = numberField(ipLayer.fields.len);
-    if (ipTotalLength !== null) {
-      packetEnd = Math.min(packetEnd, networkOffset + ipTotalLength);
-    }
-    offset += (numberField(ipLayer.fields.ihl) ?? 5) * 4;
-  } else if (ipv6Layer) {
-    const ipv6PayloadLength = numberField(ipv6Layer.fields.plen);
-    if (ipv6PayloadLength !== null) {
-      packetEnd = Math.min(packetEnd, networkOffset + 40 + ipv6PayloadLength);
-    }
-    offset += 40;
-  } else {
-    return null;
-  }
-
-  const tcpLayer = detail.layers.find((layer) => layer.name === "TCP");
-  const udpLayer = detail.layers.find((layer) => layer.name === "UDP");
-  if (tcpLayer) {
-    offset += (numberField(tcpLayer.fields.dataofs) ?? 5) * 4;
-  } else if (udpLayer) {
-    offset += 8;
-  } else {
-    return null;
-  }
-
-  if (offset >= packetEnd) return null;
-  return bytesToEscapedString(bytes.slice(offset, packetEnd));
-}
-
-function mapDetailToBuilderLayers(detail: PacketDetail): {
-  layers: LayerSpec[];
-  skippedLayers: string[];
-} {
-  const skippedLayers: string[] = [];
-  const mapped = detail.layers
-    .map((dl) => {
-      const name = layerNameMap[dl.name] || dl.name;
-      if (!allowedFields[name]) {
-        skippedLayers.push(dl.name);
-        return null;
-      }
-
-      const fields: Record<string, string> = {};
-      const fieldsToKeep = allowedFields[name];
-      for (const field of fieldsToKeep) {
-        if (dl.fields[field] !== undefined && dl.fields[field] !== null) {
-          fields[field] = normalizeBuilderField(name, field, dl.fields[field]);
-        }
-      }
-      return { name, fields };
-    })
-    .filter(Boolean) as LayerSpec[];
-
-  const hasRawPayload = mapped.some(
-    (layer) => layer.name === "Raw" && layer.fields.load,
-  );
-  if (!hasRawPayload) {
-    const payload = extractTransportPayload(detail);
-    if (payload) {
-      // 业务负载必须位于尾部填充之前，不能改变填充的链路层语义。
-      const paddingIndex = mapped.findIndex(
-        (layer) => layer.name === "Padding",
-      );
-      mapped.splice(paddingIndex < 0 ? mapped.length : paddingIndex, 0, {
-        name: "Raw",
-        fields: { load: payload },
-      });
-    }
-  }
-
-  return { layers: mapped, skippedLayers };
-}
 
 function cloneLayers(layers: LayerSpec[]) {
   return layers.map((layer) => ({
@@ -555,9 +347,15 @@ export default function App() {
     );
   }
 
+  /** 载荷范围无效时保留当前详情与构造器草稿，避免将残缺报文当成成功。 */
   const handleSendToBuilder = (packet: PacketDetail) => {
     try {
-      const { layers, skippedLayers } = mapDetailToBuilderLayers(packet);
+      const result = mapDetailToBuilderLayers(packet);
+      if (!result) {
+        addToast("error", dict.builder.invalid, dict.builder.invalidPayload);
+        return;
+      }
+      const { layers, skippedLayers } = result;
       setBuilderLayers(layers);
       setEditingPacketIndex(null);
       setActiveTab("builder");

@@ -53,6 +53,8 @@ export interface PacketDetail {
   length: number;
   layers: PacketLayer[];
   hex: string;
+  /** 原始帧内的字节范围，不包含传输层头和尾部填充。 */
+  transport_payload: { offset: number; length: number } | null;
   protocol_insights: ProtocolInsight[];
 }
 

@@ -132,6 +132,7 @@ const dictionaries = {
       invalidMsg: "当前数据包结构存在错误，请先修正。",
       advanced: "高级字段",
       warnings: "构造提示:",
+      invalidPayload: "无法确定原始帧的载荷范围，未发送到构造器。",
       skippedLayers: "以下协议层暂未映射到构造器:",
       buildOk: "编译生成成功",
       buildFailed: "构建失败",
@@ -298,6 +299,8 @@ const dictionaries = {
       invalidMsg: "Fix the current packet structure first.",
       advanced: "Advanced fields",
       warnings: "Build warnings:",
+      invalidPayload:
+        "Cannot locate the original frame payload. The builder was left unchanged.",
       skippedLayers: "Skipped unsupported layers:",
       buildOk: "Build complete",
       buildFailed: "Build failed",
