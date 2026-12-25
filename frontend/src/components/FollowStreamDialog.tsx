@@ -12,10 +12,16 @@ interface FollowStreamDialogProps {
   visible: boolean;
   loading: boolean;
   proto: string;
+  segment: number;
+  onNext: () => void;
+  onPrevious: () => void;
   data: FollowStreamResponse | null;
   labels: {
     loading: string;
     copyAll: string;
+    previous: string;
+    next: string;
+    segment: string;
     frame: string;
     clientLabel: string;
     serverLabel: string;
@@ -108,6 +114,9 @@ export function FollowStreamDialog({
   visible,
   loading,
   proto,
+  segment,
+  onNext,
+  onPrevious,
   data,
   labels,
   onRetry,
@@ -159,6 +168,29 @@ export function FollowStreamDialog({
       onClose={onClose}
       footer={
         <div className="packet-actions">
+          {(segment > 1 || data?.next_after) && (
+            <>
+              <span>{labels.segment.replace("{page}", String(segment))}</span>
+              <VeyButton
+                type="secondary"
+                size="small"
+                data-ui="stream-previous"
+                disabled={loading || segment <= 1}
+                onClick={onPrevious}
+              >
+                {labels.previous}
+              </VeyButton>
+              <VeyButton
+                type="secondary"
+                size="small"
+                data-ui="stream-next"
+                disabled={loading || !data?.next_after}
+                onClick={onNext}
+              >
+                {labels.next}
+              </VeyButton>
+            </>
+          )}
           <VeyButton type="secondary" size="small" onClick={onClose}>
             {labels.close}
           </VeyButton>

@@ -2,13 +2,13 @@ from scapy.layers.inet import IP, TCP, UDP
 from scapy.layers.l2 import Ether
 from scapy.packet import Padding, Raw
 
+from app.services.frame_summary import detect_protocol, packet_to_summary_dict
 from app.services.packet_utils import (
     get_tcp_application_payload_len,
     get_transport_payload_bytes,
     get_transport_protocol,
     parse_raw_packet,
 )
-from app.services.pcap_parser import detect_protocol, packet_to_summary_dict
 
 
 def test_parse_raw_packet_handles_ip_only_bytes():

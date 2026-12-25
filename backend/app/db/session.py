@@ -1,8 +1,9 @@
 """为后台解析和界面查询提供隔离的 SQLite 事务。"""
 
-from sqlalchemy import create_engine, event, inspect, text
-from sqlalchemy.orm import declarative_base, sessionmaker
+from sqlalchemy import create_engine, event, inspect
 from sqlalchemy.engine import Engine
+from sqlalchemy.orm import declarative_base, sessionmaker
+
 from app.core.config import settings
 
 
@@ -11,6 +12,9 @@ def configure_sqlite_connection(dbapi_connection, _connection_record):
     cursor = dbapi_connection.cursor()
     cursor.execute("PRAGMA journal_mode=WAL")
     cursor.execute("PRAGMA synchronous=NORMAL")
+    # 批量写入期间保留热点索引页，减少每次提交的随机回写。
+    cursor.execute("PRAGMA cache_size=-16384")
+    cursor.execute("PRAGMA wal_autocheckpoint=8192")
     cursor.execute("PRAGMA busy_timeout=30000")
     cursor.execute("PRAGMA foreign_keys=ON")
     cursor.close()
@@ -39,21 +43,26 @@ def get_db():
         db.close()
 
 
-def init_db():
-    """初始化表和索引，再补全已有数据库的列。"""
-    Base.metadata.create_all(bind=engine)
-    _upgrade_schema()
-
-
-def _upgrade_schema():
-    """为旧表补齐异常标记字段。"""
-    inspector = inspect(engine)
-    if "packet_summaries" not in inspector.get_table_names():
-        return
-
-    columns = {column["name"] for column in inspector.get_columns("packet_summaries")}
-    if "anomalies" not in columns:
-        with engine.begin() as connection:
-            connection.execute(
-                text("ALTER TABLE packet_summaries ADD COLUMN anomalies VARCHAR")
+def init_db(database: Engine = engine):
+    """原子替换旧摘要表，保留原始文件注册信息，由工作线程重建索引。"""
+    with database.connect() as connection:
+        connection.exec_driver_sql("BEGIN IMMEDIATE")
+        schema = inspect(connection)
+        rebuild = schema.has_table("pcap_files") and "storage_id" not in {
+            column["name"] for column in schema.get_columns("pcap_files")
+        }
+        if rebuild:
+            # 先保存全部注册信息。任何一步失败都会回滚，文件本身从不移动。
+            connection.exec_driver_sql(
+                "CREATE TEMP TABLE rebuild_files AS SELECT id, filename, original_filename, file_path, file_size, created_at, updated_at FROM pcap_files"
             )
+            connection.exec_driver_sql("DROP TABLE IF EXISTS packet_summaries")
+            connection.exec_driver_sql("DROP TABLE pcap_files")
+        Base.metadata.create_all(bind=connection)
+        if rebuild:
+            connection.exec_driver_sql("""
+                INSERT INTO pcap_files (id,filename,original_filename,file_path,file_size,created_at,updated_at,status,packet_count,parsed_bytes)
+                SELECT id,filename,original_filename,file_path,file_size,created_at,updated_at,'queued',0,0 FROM rebuild_files
+            """)
+            connection.exec_driver_sql("DROP TABLE rebuild_files")
+        connection.commit()

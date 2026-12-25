@@ -92,11 +92,11 @@ export function usePcapLibrary(addToast: Notify) {
     };
   }, []);
   const parsing = pcaps.some(
-    (file) => file.status === "uploaded" || file.status === "parsing",
+    (file) => file.status === "queued" || file.status === "parsing",
   );
   useEffect(() => {
     if (!parsing || loadingPcaps) return;
-    const timer = window.setTimeout(() => void fetchPcaps(false), 2000);
+    const timer = window.setTimeout(() => void fetchPcaps(false), 1000);
     return () => window.clearTimeout(timer);
   }, [fetchPcaps, parsing, loadingPcaps, pcaps]);
 
@@ -109,6 +109,10 @@ export function usePcapLibrary(addToast: Notify) {
 
   /** 上传后立即显示服务端返回的文件，再跟踪解析状态。 */
   async function uploadPcap(file: File) {
+    if (file.size > 512 * 1024 * 1024) {
+      addToast("error", dict.pcaps.uploadFailed, dict.pcaps.limit);
+      return;
+    }
     setUploading(true);
     try {
       const uploaded = await packetApi.uploadPcap(file);
@@ -124,6 +128,20 @@ export function usePcapLibrary(addToast: Notify) {
       addToast("error", dict.pcaps.uploadFailed, (error as Error).message);
     } finally {
       setUploading(false);
+    }
+  }
+
+  /** 原位更新任务，避免轮询晚到覆盖取消或重试结果。 */
+  async function changeTask(id: string, action: "cancel" | "retry") {
+    try {
+      const next = await packetApi.changeTask(id, action);
+      invalidateRead();
+      setPcaps((files) => files.map((file) => (file.id === id ? next : file)));
+      if (action === "retry" && selectedId === id) setPage(1);
+    } catch (error) {
+      addToast("error", dict.pcaps.taskFailed, (error as Error).message);
+    } finally {
+      void fetchPcaps(false);
     }
   }
 
@@ -151,6 +169,7 @@ export function usePcapLibrary(addToast: Notify) {
     listFailed,
     uploading,
     uploadPcap,
+    changeTask,
     deletePcapId,
     setDeletePcapId,
     confirmDeletePcap,
@@ -161,15 +180,26 @@ export function usePcapLibrary(addToast: Notify) {
   };
 }
 
-/** 仅查询当前已解析文件，取消被新筛选条件或翻页取代的请求。 */
+/** 查询已提交的数据包，取消被新筛选条件或翻页取代的请求。 */
 export function usePacketPage(
   fileId: string | undefined,
+  count: number,
   page: number,
   pageSize: number,
   filters: PacketFilters,
   addToast: Notify,
 ) {
   const { dict } = useLocale();
+  const cursor = useRef<{ key: string; page: number; index: number } | null>(
+    null,
+  );
+  const filtered = Boolean(
+    filters.protocol || filters.srcIp || filters.dstIp || filters.port,
+  );
+  // 无筛选时已填满的页不用随进度重复取数。
+  const revision = filtered ? count : Math.min(count, page * pageSize);
+  const currentRevision = useEffectEvent(() => revision);
+  const requestedRevision = useRef(0);
   const [result, setResult] = useState<{
     id: string;
     data: PacketListResponse;
@@ -183,6 +213,7 @@ export function usePacketPage(
   useEffect(() => {
     setPageFailed(false);
     if (!fileId) {
+      cursor.current = null;
       setResult(undefined);
       setLoading(false);
       return;
@@ -190,10 +221,24 @@ export function usePacketPage(
     const controller = new AbortController();
     const { signal } = controller;
     setLoading(true);
+    requestedRevision.current = currentRevision();
+    const key = JSON.stringify([fileId, filters, pageSize]);
+    const previous = cursor.current;
+    const after =
+      previous?.key === key && previous.page + 1 === page
+        ? previous.index
+        : undefined;
     void packetApi
-      .listPackets(fileId, page, pageSize, filters, signal)
+      .listPackets(fileId, page, pageSize, filters, signal, after)
       .then((data) => {
-        if (!signal.aborted) setResult({ id: fileId, data });
+        if (!signal.aborted) {
+          const last = data.items.at(-1);
+          cursor.current =
+            last && data.items.length === pageSize
+              ? { key, page, index: last.index }
+              : null;
+          setResult({ id: fileId, data });
+        }
       })
       .catch((error) => {
         if (signal.aborted) return;
@@ -205,10 +250,24 @@ export function usePacketPage(
       });
     return () => controller.abort();
   }, [fileId, page, pageSize, filters, attempt]);
+
+  // 解析进度变化时合并刷新，避免慢筛选被每秒一次的轮询反复取消。
+  useEffect(() => {
+    if (
+      fileId &&
+      !loadingPackets &&
+      !pageFailed &&
+      requestedRevision.current !== revision
+    ) {
+      retry((value) => value + 1);
+    }
+  }, [fileId, loadingPackets, pageFailed, revision]);
   const data = result?.id === fileId ? result?.data : undefined;
   return {
     packets: data?.items ?? [],
-    totalPackets: data?.total ?? 0,
+    totalPackets: filtered
+      ? (data?.total ?? 0)
+      : Math.max(count, data?.total ?? 0),
     loadingPackets,
     pageFailed,
     retryPage: () => retry((n) => n + 1),

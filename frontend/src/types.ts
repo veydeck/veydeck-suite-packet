@@ -12,7 +12,9 @@ export interface PcapFile {
   filename: string;
   original_filename: string;
   file_size: number;
-  status: "uploaded" | "parsing" | "parsed" | "failed";
+  parsed_bytes: number;
+  elapsed_seconds: number | null;
+  status: "queued" | "partial" | "cancelled" | "parsing" | "parsed" | "failed";
   packet_count: number;
   error_message?: string | null;
   created_at: string;
@@ -135,6 +137,7 @@ export interface StreamChunk {
 }
 
 export interface FollowStreamResponse {
+  next_after: number | null;
   protocol: string;
   client_ip: string;
   server_ip: string;

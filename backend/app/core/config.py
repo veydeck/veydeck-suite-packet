@@ -1,7 +1,6 @@
 from pathlib import Path
 
-from pydantic_settings import SettingsConfigDict
-from pydantic_settings import BaseSettings
+from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
 class Settings(BaseSettings):
@@ -32,9 +31,9 @@ class Settings(BaseSettings):
         return path
 
     # 上传与解析安全限制
-    MAX_FILE_SIZE: int = 100 * 1024 * 1024  # 100 MB
-    MAX_PACKET_COUNT: int = 200_000  # 最大解析包数
-    BATCH_SIZE: int = 1000  # 数据库批量插入大小
+    MAX_FILE_SIZE: int = 512 * 1024 * 1024
+    MIN_FREE_BYTES: int = 128 * 1024 * 1024  # 预留数据库及事务空间
+    BATCH_SIZE: int = 4000  # 数据库批量插入大小
     ALLOWED_PCAP_EXTENSIONS: tuple[str, ...] = (".pcap", ".pcapng")
     MAX_BUILD_PACKET_COUNT: int = 5000
 

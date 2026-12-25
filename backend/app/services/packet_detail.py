@@ -45,11 +45,13 @@ def scapy_value_to_json(value: Any) -> Any:
     return str(value)
 
 
-def packet_to_detail(index: int, raw_packet: bytes) -> dict:
+def packet_to_detail(
+    index: int, raw_packet: bytes, linktype: int | None = None
+) -> dict:
     """
     根据原始字节，反序列化为 Scapy Packet，并遍历层析字段。
     """
-    pkt = parse_raw_packet(raw_packet)
+    pkt = parse_raw_packet(raw_packet, linktype)
 
     layers = []
     current = pkt

@@ -1,22 +1,26 @@
 from tempfile import NamedTemporaryFile
 
 import pytest
-from sqlalchemy import create_engine, event
-from sqlalchemy.orm import sessionmaker
 from scapy.layers.dns import DNS, DNSQR
 from scapy.layers.http import HTTPRequest
 from scapy.layers.inet import IP, TCP, UDP
 from scapy.layers.l2 import ARP, Ether
 from scapy.packet import Padding, Raw
 from scapy.utils import rdpcap, wrpcap
+from sqlalchemy import create_engine, event
+from sqlalchemy.orm import sessionmaker
 from starlette.requests import Request
 
 from app.api.builders import build_pcap
 from app.core.config import settings
 from app.db.session import Base
 from app.models.models import PacketSummary, PcapFile
-from app.schemas.schemas import BuilderSchemaResponse, LayerSpec, PcapBuildRequest
-from app.schemas.schemas import PacketPreviewRequest
+from app.schemas.schemas import (
+    BuilderSchemaResponse,
+    LayerSpec,
+    PacketPreviewRequest,
+    PcapBuildRequest,
+)
 from app.services.packet_builder import build_packet_from_spec, get_builder_schema
 from app.services.packet_detail import packet_to_detail
 
@@ -263,7 +267,8 @@ def test_build_pcap_records_parent_before_packet_summaries(tmp_path, monkeypatch
         )
         assert (
             db.query(PacketSummary)
-            .filter(PacketSummary.pcap_id == response["pcap_id"])
+            .join(PcapFile)
+            .filter(PcapFile.id == response["pcap_id"])
             .count()
             == 1
         )

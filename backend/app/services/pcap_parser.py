@@ -1,249 +1,237 @@
+"""用 SQLite 持久化解析队列，单个工作线程批量发布可查询的结果。"""
+
 import json
 import logging
-from typing import Any
-from scapy.utils import PcapReader
-from scapy.layers.l2 import Ether, ARP
-from scapy.layers.inet import IP, TCP, UDP, ICMP
-from scapy.layers.inet6 import IPv6
-from scapy.layers.dns import DNS
-from scapy.layers.http import HTTPRequest, HTTPResponse
+import shutil
+from pathlib import Path
+from threading import Event
+from time import monotonic
+
+from sqlalchemy import delete, insert, select, update
+from sqlalchemy.orm import Session
+from veydeck_suite_runtime import OperationImpact, OperationOutcome
 
 from app.core.config import settings
 from app.db.session import SessionLocal
-from app.models.models import PcapFile, PacketSummary
-from app.services.packet_utils import get_tcp_application_payload_len
-from app.services.protocol_decode import detect_application_protocol
+from app.models.models import PacketSummary, PcapFile
+from app.services.capture_reader import CaptureError, frames
+from app.services.frame_summary import TcpHistory, summarize
 from app.services.operation_audit import emit, pcap_event
-from veydeck_suite_runtime import OperationImpact, OperationOutcome
+from app.services.statistics import snapshot
 
 logger = logging.getLogger(__name__)
+wake = Event()
 
 
-def detect_protocol(pkt: Any) -> str:
-    app_protocol = detect_application_protocol(pkt)
-    if app_protocol:
-        return app_protocol
-    if HTTPRequest in pkt or HTTPResponse in pkt:
-        return "HTTP"
-    if DNS in pkt:
-        return "DNS"
-    if TCP in pkt:
-        return "TCP"
-    if UDP in pkt:
-        return "UDP"
-    if ICMP in pkt:
-        return "ICMP"
-    if ARP in pkt:
-        return "ARP"
-    if IPv6 in pkt:
-        return "IPv6"
-    if IP in pkt:
-        return "IP"
-    if Ether in pkt:
-        return "Ether"
-    return "UNKNOWN"
+class StorageLimit(OSError):
+    """存储空间触及保护阈值。"""
 
 
-def packet_to_summary_dict(index: int, pkt: Any) -> dict:
-    layers = []
-    # 逐层提取协议名
-    temp = pkt
-    while temp:
-        layers.append(temp.name if hasattr(temp, "name") else temp.__class__.__name__)
-        temp = temp.payload
-        if not temp or temp.name == "NoPayload":
-            break
-
-    item = {
-        "packet_index": index,
-        "timestamp": float(pkt.time)
-        if hasattr(pkt, "time") and pkt.time is not None
-        else None,
-        "length": len(pkt),
-        "protocol": detect_protocol(pkt),
-        "src_mac": None,
-        "dst_mac": None,
-        "src_ip": None,
-        "dst_ip": None,
-        "src_port": None,
-        "dst_port": None,
-        "summary": pkt.summary() if hasattr(pkt, "summary") else "",
-        "raw_layers": json.dumps(layers),
-        "raw_packet": bytes(pkt),  # 保存原始数据包的字节流
-        "anomalies": None,
-    }
-
-    if Ether in pkt:
-        item["src_mac"] = pkt[Ether].src
-        item["dst_mac"] = pkt[Ether].dst
-
-    if IP in pkt:
-        item["src_ip"] = pkt[IP].src
-        item["dst_ip"] = pkt[IP].dst
-    elif IPv6 in pkt:
-        item["src_ip"] = pkt[IPv6].src
-        item["dst_ip"] = pkt[IPv6].dst
-
-    if TCP in pkt:
-        item["src_port"] = pkt[TCP].sport
-        item["dst_port"] = pkt[TCP].dport
-    elif UDP in pkt:
-        item["src_port"] = pkt[UDP].sport
-        item["dst_port"] = pkt[UDP].dport
-
-    return item
+def require_space(extra: int = 0) -> None:
+    """为 WAL 和错误状态提交保留磁盘空间。"""
+    if shutil.disk_usage(settings.DATA_ROOT).free < settings.MIN_FREE_BYTES + extra:
+        raise StorageLimit("存储空间不足，请清理磁盘后重试")
 
 
-def parse_pcap_task(
-    pcap_id: str, file_path: str, operation_context_id: str | None = None
-):
-    """
-    后台执行的 PCAP 解析任务。
-    自己开启独立的数据库 Session 避免多线程并发冲突。
-    """
-    db = SessionLocal()
+def _publish(
+    db: Session,
+    file_id: str,
+    batch: list[dict],
+    count: int,
+    position: int,
+    started: float,
+    **fields,
+) -> bool:
+    """状态比较与数据写入共用事务，取消后拒绝发布迟到的进度或成功结果。"""
+    result = db.connection().execute(
+        update(PcapFile)
+        .where(PcapFile.id == file_id, PcapFile.status == "parsing")
+        .values(
+            packet_count=count,
+            parsed_bytes=position,
+            elapsed_seconds=monotonic() - started,
+            **fields,
+        )
+    )
+    if not result.rowcount:
+        db.rollback()
+        return False
+    if batch:
+        db.connection().execute(insert(PacketSummary), batch)
+    db.commit()
+    batch.clear()
+    return True
+
+
+def parse_next(db: Session, stop: Event) -> bool:
+    """领取最早任务。重试和重启均从原文件重建，避免丢失接口和 TCP 上下文。"""
+    record = db.scalars(
+        select(PcapFile)
+        .where(PcapFile.status == "queued")
+        .order_by(PcapFile.updated_at, PcapFile.id)
+        .limit(1)
+    ).first()
+    if record is None:
+        return False
+    file_key = record.storage_id
+    file_id, path, size, context = (
+        record.id,
+        Path(record.file_path),
+        record.file_size,
+        record.operation_context,
+    )
+    if (
+        not db.connection()
+        .execute(
+            update(PcapFile)
+            .where(PcapFile.id == file_id, PcapFile.status == "queued")
+            .values(status="parsing")
+        )
+        .rowcount
+    ):
+        db.rollback()
+        return True
+    db.commit()
+    started = monotonic()
     try:
-        # 更新状态为 parsing
-        pcap_file = db.query(PcapFile).filter(PcapFile.id == pcap_id).first()
-        if not pcap_file:
-            logger.error(f"Pcap file record not found: {pcap_id}")
-            return
-        pcap_file.status = "parsing"
-        db.commit()
-
-        logger.info(f"Start parsing PCAP: {file_path}")
-
+        require_space()
+        # 分批清理上次中断的索引，避免一次事务阻塞其他文件的上传和取消。
+        while not stop.is_set():
+            ids = (
+                select(PacketSummary.id)
+                .where(PacketSummary.file_key == file_key)
+                .limit(10000)
+            )
+            removed = db.connection().execute(
+                delete(PacketSummary).where(PacketSummary.id.in_(ids))
+            )
+            db.commit()
+            if not removed.rowcount:
+                break
+            if (
+                db.scalar(select(PcapFile.status).where(PcapFile.id == file_id))
+                != "parsing"
+            ):
+                return True
+        if stop.is_set():
+            return True
+        if path.stat().st_size != size:
+            raise CaptureError("原始文件大小已改变")
+        history = TcpHistory()
         batch = []
         count = 0
+        last = monotonic()
+        try:
+            for count, frame in enumerate(frames(path), 1):
+                if stop.is_set():
+                    return True
+                batch.append(summarize(file_key, count, frame, history))
+                if len(batch) >= settings.BATCH_SIZE or monotonic() - last >= 1:
+                    require_space()
+                    if not _publish(
+                        db,
+                        file_id,
+                        batch,
+                        count,
+                        frame.offset + len(frame.data),
+                        started,
+                    ):
+                        return True
+                    last = monotonic()
 
-        tcp_states = {}  # key: (src_ip, sport, dst_ip, dport)
+        except CaptureError:
+            # 读取下一条时遇到损坏记录也要保留当前批中已经校验的前缀。
+            if batch:
+                require_space()
+                position = batch[-1]["file_offset"] + batch[-1]["length"]
+                if not _publish(db, file_id, batch, count, position, started):
+                    return True
+            raise
 
-        with PcapReader(file_path) as reader:
-            for index, pkt in enumerate(reader):
-                # 包的索引从 1 开始
-                pkt_index = index + 1
-
-                # 安全限制检测
-                if index >= settings.MAX_PACKET_COUNT:
-                    logger.warning(
-                        f"PCAP packet count exceeded maximum limit {settings.MAX_PACKET_COUNT}. Stopping parse."
-                    )
-                    break
-
-                summary_data = packet_to_summary_dict(pkt_index, pkt)
-                summary_data["pcap_id"] = pcap_id
-
-                # Detect TCP anomalies
-                has_ip = IP in pkt or IPv6 in pkt
-                if has_ip and TCP in pkt:
-                    ip_layer = pkt[IP] if IP in pkt else pkt[IPv6]
-                    src_ip = ip_layer.src
-                    dst_ip = ip_layer.dst
-                    sport = pkt[TCP].sport
-                    dport = pkt[TCP].dport
-                    seq = pkt[TCP].seq
-                    flags = str(pkt[TCP].flags)
-                    payload_len = get_tcp_application_payload_len(pkt[TCP])
-
-                    conn_key = (src_ip, sport, dst_ip, dport)
-                    anomalies = []
-
-                    if conn_key not in tcp_states:
-                        tcp_states[conn_key] = {
-                            "seen_seqs": {seq} if payload_len > 0 else set(),
-                            "max_seq": seq,
-                            "next_seq": seq + payload_len,
-                            "seen_syn": "S" in flags,
-                        }
-                    else:
-                        state = tcp_states[conn_key]
-
-                        # 1. TCP Dup SYN
-                        if "S" in flags and state["seen_syn"]:
-                            anomalies.append("TCP Dup SYN")
-
-                        # 2. TCP Retransmission
-                        if payload_len > 0 and seq in state["seen_seqs"]:
-                            anomalies.append("TCP Retransmission")
-                        # 3. TCP Out-of-Order
-                        elif seq < state["max_seq"] and payload_len > 0:
-                            # Verify if it's not a Keep-Alive
-                            is_keepalive = (payload_len <= 1) and (
-                                seq == state["next_seq"] - 1
-                                or seq == state["max_seq"] - 1
-                            )
-                            if not is_keepalive:
-                                anomalies.append("TCP Out-of-Order")
-
-                        # Update state
-                        if payload_len > 0:
-                            state["seen_seqs"].add(seq)
-                        if "S" in flags:
-                            state["seen_syn"] = True
-                        if seq > state["max_seq"]:
-                            state["max_seq"] = seq
-                        if seq + payload_len > state["next_seq"]:
-                            state["next_seq"] = seq + payload_len
-
-                    if anomalies:
-                        summary_data["anomalies"] = ",".join(anomalies)
-
-                batch.append(summary_data)
-                count += 1
-
-                # 达到 BATCH_SIZE 批量写入
-                if len(batch) >= settings.BATCH_SIZE:
-                    db.bulk_insert_mappings(PacketSummary, batch)
-                    db.commit()
-                    batch.clear()
-
-        # 写入剩余包
-        if batch:
-            db.bulk_insert_mappings(PacketSummary, batch)
-            db.commit()
-
-        # 更新解析完毕状态
-        pcap_file = db.query(PcapFile).filter(PcapFile.id == pcap_id).first()
-        if pcap_file is None:
-            logger.error(f"Pcap file record not found after parsing: {pcap_id}")
-            return
-        pcap_file.status = "parsed"
-        pcap_file.packet_count = count
-        db.commit()
-        logger.info(f"Finished parsing PCAP: {pcap_id}. Total packets parsed: {count}")
-        emit(
-            pcap_event(
-                "pcap_parse_succeeded",
-                "流量解析完成",
-                "Traffic parsing completed",
-                pcap_id,
-                OperationOutcome.SUCCESS,
-                OperationImpact.INFO,
-                operation_context_id=operation_context_id,
-                packet_count=count,
-            )
-        )
-
-    except Exception as e:
-        logger.exception(f"Error parsing PCAP: {e}")
+        require_space()
+        if not _publish(db, file_id, batch, count, size, started):
+            return True
+        stats = json.dumps(snapshot(db, file_key, count))
+        if not _publish(
+            db, file_id, [], count, size, started, status="parsed", stats_json=stats
+        ):
+            return True
+    except Exception as error:
         db.rollback()
-        pcap_file = db.query(PcapFile).filter(PcapFile.id == pcap_id).first()
-        if pcap_file:
-            pcap_file.status = "failed"
-            pcap_file.error_message = str(e)
-            db.commit()
-        emit(
-            pcap_event(
-                "pcap_parse_failed",
-                "流量解析失败",
-                "Traffic parsing failed",
-                pcap_id,
-                OperationOutcome.FAILURE,
-                OperationImpact.ERROR,
-                operation_context_id=operation_context_id,
-                error_code="PCAP_PARSE_FAILED",
-                error_summary="PCAP parsing failed",
-            )
+        logger.exception("解析文件 %s 失败", file_id)
+        # 仅将已经提交并能够查询的记录计入部分结果。
+        saved = (
+            db.scalar(select(PcapFile.packet_count).where(PcapFile.id == file_id)) or 0
         )
-    finally:
-        db.close()
+        reason = (
+            str(error)
+            if isinstance(error, (CaptureError, StorageLimit))
+            else "无法读取文件或写入索引，请检查原文件及磁盘空间"
+        )
+        state = "partial" if saved else "failed"
+        changed = db.connection().execute(
+            update(PcapFile)
+            .where(PcapFile.id == file_id, PcapFile.status == "parsing")
+            .values(status=state, error_message=reason[:256])
+        )
+        db.commit()
+        if changed.rowcount:
+            emit(
+                pcap_event(
+                    "pcap_parse_" + state,
+                    "流量部分解析" if saved else "流量解析失败",
+                    "Traffic parsing incomplete" if saved else "Traffic parsing failed",
+                    file_id,
+                    OperationOutcome.PARTIAL if saved else OperationOutcome.FAILURE,
+                    OperationImpact.ERROR,
+                    operation_context_id=context,
+                    packet_count=saved,
+                    error_code="PCAP_PARSE_INCOMPLETE",
+                    error_summary="PCAP parsing incomplete",
+                )
+            )
+        return True
+    emit(
+        pcap_event(
+            "pcap_parse_succeeded",
+            "流量解析完成",
+            "Traffic parsing completed",
+            file_id,
+            OperationOutcome.SUCCESS,
+            OperationImpact.INFO,
+            operation_context_id=context,
+            packet_count=count,
+        )
+    )
+    return True
+
+
+def recover(db: Session) -> None:
+    """仅在启动时回收上一次进程中断的任务，不自动重试用户取消的任务。"""
+    db.execute(
+        update(PcapFile)
+        .where(PcapFile.status == "parsing")
+        .values(
+            status="queued",
+            packet_count=0,
+            parsed_bytes=0,
+            elapsed_seconds=None,
+            stats_json=None,
+        )
+    )
+    db.commit()
+
+
+def run_queue(stop: Event) -> None:
+    """单消费者串行写入索引，空闲时休眠，故障后避免忙循环。"""
+    while not stop.is_set():
+        wake.clear()
+        try:
+            with SessionLocal() as db:
+                if parse_next(db, stop):
+                    continue
+        except Exception:
+            logger.exception("读取解析队列失败")
+            stop.wait(2)
+            continue
+        wake.wait(10)

@@ -2,7 +2,7 @@ from scapy.layers.inet import IP, TCP
 from scapy.layers.l2 import Ether
 from scapy.packet import Raw
 
-from app.services.pcap_parser import detect_protocol
+from app.services.frame_summary import detect_protocol
 from app.services.protocol_decode import decode_application_protocols
 
 

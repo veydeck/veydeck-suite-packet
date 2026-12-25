@@ -1,7 +1,7 @@
 export function formatBytes(bytes: number, decimals = 2) {
   if (bytes === 0) return "0 Bytes";
   const base = 1024;
-  const units = ["Bytes", "KB", "MB", "GB"];
+  const units = ["Bytes", "KiB", "MiB", "GiB"];
   const index = Math.min(Math.floor(Math.log(bytes) / Math.log(base)), units.length - 1);
   return `${Number((bytes / base ** index).toFixed(Math.max(0, decimals)))} ${units[index]}`;
 }

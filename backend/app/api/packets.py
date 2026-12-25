@@ -1,23 +1,32 @@
-from typing import Optional
+"""按已提交的索引范围浏览、按需读取详情及分段追踪双向会话。"""
+
+from typing import BinaryIO
+
 from fastapi import APIRouter, Depends, HTTPException, Query
+from sqlalchemy import and_, func, or_
 from sqlalchemy.orm import Session
-from sqlalchemy import and_, or_
 
 from app.db.session import get_db
-from app.models.models import PacketSummary
+from app.models.models import PacketSummary as Packet
+from app.models.models import PcapFile
 from app.schemas.schemas import (
     FollowStreamResponse,
     PacketDetailResponse,
     PacketListResponse,
 )
+from app.services.capture_reader import read_exact
 from app.services.packet_detail import bytes_to_escaped_string, packet_to_detail
-from app.services.packet_utils import (
-    get_transport_payload_bytes,
-    get_transport_protocol,
-    parse_raw_packet,
-)
+from app.services.packet_utils import get_transport_payload_bytes, parse_raw_packet
 
 router = APIRouter()
+
+
+def _file(db: Session, pcap_id: str) -> PcapFile:
+    """重建索引期间仅允许查询当前任务已成功提交的范围。"""
+    record = db.query(PcapFile).filter(PcapFile.id == pcap_id).first()
+    if not record:
+        raise HTTPException(404, "Capture not found")
+    return record
 
 
 @router.get("", response_model=PacketListResponse)
@@ -25,216 +34,167 @@ def get_packet_list(
     pcap_id: str,
     page: int = Query(1, ge=1),
     page_size: int = Query(100, ge=1, le=1000),
-    protocol: Optional[str] = Query(None),
-    src_ip: Optional[str] = Query(None),
-    dst_ip: Optional[str] = Query(None),
-    port: Optional[int] = Query(None),
+    protocol: str | None = None,
+    src_ip: str | None = None,
+    dst_ip: str | None = None,
+    port: int | None = None,
+    after: int | None = Query(None, ge=0),
     db: Session = Depends(get_db),
 ):
-    query = db.query(PacketSummary).filter(PacketSummary.pcap_id == pcap_id)
-
-    # 过滤器过滤
-    if protocol:
-        query = query.filter(PacketSummary.protocol == protocol.upper())
-    if src_ip:
-        query = query.filter(PacketSummary.src_ip == src_ip)
-    if dst_ip:
-        query = query.filter(PacketSummary.dst_ip == dst_ip)
-    if port:
-        query = query.filter(
-            or_(PacketSummary.src_port == port, PacketSummary.dst_port == port)
-        )
-
-    # 统计总数并进行分页
-    total = query.count()
-    items = (
-        query.order_by(PacketSummary.packet_index.asc())
-        .offset((page - 1) * page_size)
-        .limit(page_size)
-        .all()
+    """连续页用包序号游标，无筛选跳页直接计算位置，筛选跳页才用偏移。"""
+    file = _file(db, pcap_id)
+    count = file.packet_count
+    query = db.query(Packet).filter(
+        Packet.file_key == file.storage_id, Packet.packet_index <= count
     )
-
+    if protocol:
+        query = query.filter(Packet.protocol == protocol.upper())
+    if src_ip:
+        query = query.filter(Packet.src_ip == src_ip)
+    if dst_ip:
+        query = query.filter(Packet.dst_ip == dst_ip)
+    if port is not None:
+        query = query.filter(or_(Packet.src_port == port, Packet.dst_port == port))
+    filtered = bool(protocol or src_ip or dst_ip or port is not None)
+    total = query.with_entities(func.count()).scalar() if filtered else count
+    offset = (page - 1) * page_size
+    if after is not None or not filtered:
+        query = query.filter(Packet.packet_index > (offset if after is None else after))
+        offset = 0
+    items = query.order_by(Packet.packet_index).offset(offset).limit(page_size).all()
     return {"items": items, "total": total, "page": page, "page_size": page_size}
+
+
+def _packet(db: Session, file: PcapFile, index: int) -> Packet:
+    """屏蔽已取消任务重新入队后尚未清理的旧行。"""
+    row = (
+        db.query(Packet)
+        .filter(Packet.file_key == file.storage_id, Packet.packet_index == index)
+        .first()
+    )
+    if not row or index > file.packet_count:
+        raise HTTPException(404, "Packet not found in this PCAP")
+    return row
+
+
+def _read(source: BinaryIO, row: Packet) -> bytes:
+    """使用捕获长度精确读取原始数据，排除记录头和填充字节。"""
+    source.seek(row.file_offset)
+    return read_exact(source, row.length or 0)
 
 
 @router.get("/{packet_index}", response_model=PacketDetailResponse)
 def get_packet_details(pcap_id: str, packet_index: int, db: Session = Depends(get_db)):
-    summary_record = (
-        db.query(PacketSummary)
-        .filter(
-            PacketSummary.pcap_id == pcap_id, PacketSummary.packet_index == packet_index
-        )
-        .first()
-    )
-
-    if not summary_record:
-        raise HTTPException(status_code=404, detail="Packet not found in this PCAP")
-
+    """详情只解码指定帧。"""
+    file = _file(db, pcap_id)
+    row = _packet(db, file, packet_index)
     try:
-        # 使用数据库缓存的原始字节，免去从磁盘流式读取的开销
-        detail_data = packet_to_detail(packet_index, summary_record.raw_packet)
-        return detail_data
-    except Exception as e:
-        raise HTTPException(
-            status_code=500, detail=f"Failed to parse packet details: {str(e)}"
-        )
+        with open(file.file_path, "rb") as source:
+            return packet_to_detail(packet_index, _read(source, row), row.linktype)
+    except (OSError, ValueError) as exc:
+        raise HTTPException(409, "Original capture is missing or incomplete") from exc
 
 
 @router.get("/{packet_index}/follow-stream", response_model=FollowStreamResponse)
-def follow_stream(pcap_id: str, packet_index: int, db: Session = Depends(get_db)):
-    from scapy.layers.inet import TCP
-
-    # 1. 找到对应的包摘要，用于提取它的双向会话端点
-    summary_record = (
-        db.query(PacketSummary)
+def follow_stream(
+    pcap_id: str,
+    packet_index: int,
+    after: int = Query(0, ge=0),
+    db: Session = Depends(get_db),
+):
+    """每页最多读取 512 包或 256 KiB 帧数据，单个超大帧独立成页。"""
+    file = _file(db, pcap_id)
+    row = _packet(db, file, packet_index)
+    proto = row.transport
+    if (
+        proto not in ("TCP", "UDP")
+        or not row.src_ip
+        or not row.dst_ip
+        or row.src_port is None
+        or row.dst_port is None
+    ):
+        raise HTTPException(400, "Follow stream requires TCP or UDP endpoints")
+    query = (
+        db.query(Packet)
         .filter(
-            PacketSummary.pcap_id == pcap_id,
-            PacketSummary.packet_index == packet_index,
-        )
-        .first()
-    )
-
-    if not summary_record:
-        raise HTTPException(status_code=404, detail="Packet not found in this PCAP")
-
-    pkt_instance = parse_raw_packet(summary_record.raw_packet)
-    proto = get_transport_protocol(pkt_instance)
-    if proto is None:
-        raise HTTPException(
-            status_code=400,
-            detail=f"Follow stream is only supported for TCP or UDP transport protocols, but got high-level protocol {summary_record.protocol or 'unknown'}",
-        )
-
-    # 提取两端的 IP 和 Port
-    src_ip = summary_record.src_ip
-    dst_ip = summary_record.dst_ip
-    src_port = summary_record.src_port
-    dst_port = summary_record.dst_port
-
-    if not src_ip or not dst_ip or src_port is None or dst_port is None:
-        raise HTTPException(
-            status_code=400,
-            detail="Incomplete IP or Port information for this packet",
-        )
-
-    # 2. 查询该会话的所有数据包（双向）
-    query = db.query(PacketSummary).filter(
-        PacketSummary.pcap_id == pcap_id,
-    )
-
-    # TCP / UDP 双向过滤条件
-    query = query.filter(
-        or_(
-            and_(
-                PacketSummary.src_ip == src_ip,
-                PacketSummary.dst_ip == dst_ip,
-                PacketSummary.src_port == src_port,
-                PacketSummary.dst_port == dst_port,
-            ),
-            and_(
-                PacketSummary.src_ip == dst_ip,
-                PacketSummary.dst_ip == src_ip,
-                PacketSummary.src_port == dst_port,
-                PacketSummary.dst_port == src_port,
+            Packet.file_key == file.storage_id,
+            Packet.packet_index <= file.packet_count,
+            Packet.transport == proto,
+            or_(
+                and_(
+                    Packet.src_ip == row.src_ip,
+                    Packet.src_port == row.src_port,
+                    Packet.dst_ip == row.dst_ip,
+                    Packet.dst_port == row.dst_port,
+                ),
+                and_(
+                    Packet.src_ip == row.dst_ip,
+                    Packet.src_port == row.dst_port,
+                    Packet.dst_ip == row.src_ip,
+                    Packet.dst_port == row.src_port,
+                ),
             ),
         )
+        .order_by(Packet.packet_index)
     )
-
-    # 按 packet_index 升序排列（时序），再按实际传输层协议过滤。
-    # protocol 字段可能是 HTTP/DNS 等高层协议，不能直接用它判断 TCP/UDP。
-    stream_candidates = query.order_by(PacketSummary.packet_index.asc()).all()
-    stream_packets = []
-    for candidate in stream_candidates:
-        candidate_pkt = parse_raw_packet(candidate.raw_packet)
-        if get_transport_protocol(candidate_pkt) == proto:
-            stream_packets.append((candidate, candidate_pkt))
-
-    if not stream_packets:
-        raise HTTPException(status_code=404, detail="No flow packets found")
-
-    # 3. 确定 Client。TCP 优先使用 SYN 且非 ACK 的发起方；否则使用时序首包。
-    first_stream_packet = stream_packets[0][0]
-    client_ip = first_stream_packet.src_ip
-    server_ip = first_stream_packet.dst_ip
-    client_port = first_stream_packet.src_port
-    server_port = first_stream_packet.dst_port
-    if proto == "TCP":
-        for s_pkt, parsed_pkt in stream_packets:
-            flags = str(parsed_pkt[TCP].flags) if TCP in parsed_pkt else ""
-            if "S" in flags and "A" not in flags:
-                client_ip = s_pkt.src_ip
-                server_ip = s_pkt.dst_ip
-                client_port = s_pkt.src_port
-                server_port = s_pkt.dst_port
-                break
-
+    first = (
+        query.filter(Packet.initial_syn.is_(True)).first() if proto == "TCP" else None
+    )
+    first = first or query.first()
+    if not first:
+        raise HTTPException(404, "Flow not found")
     chunks = []
-    byte_count = 0
-
-    # 遍历时合并连续的同一方向载荷，以减少传输块数并方便前端渲染
-    current_direction = None
-    current_chunk_data = []
-    current_chunk_start_idx = None
-    current_chunk_end_idx = None
-
-    for s_pkt, parsed_pkt in stream_packets:
-        payload_bytes = get_transport_payload_bytes(parsed_pkt, proto)
-        if not payload_bytes:
-            continue
-
-        byte_count += len(payload_bytes)
-
-        # 确定方向
-        direction = "client" if s_pkt.src_ip == client_ip else "server"
-
-        if current_direction is None:
-            current_direction = direction
-            current_chunk_data.append(payload_bytes)
-            current_chunk_start_idx = s_pkt.packet_index
-            current_chunk_end_idx = s_pkt.packet_index
-        elif current_direction == direction:
-            current_chunk_data.append(payload_bytes)
-            current_chunk_end_idx = s_pkt.packet_index
-        else:
-            # 方向改变，打包之前的块
-            merged_bytes = b"".join(current_chunk_data)
-            chunks.append(
-                {
-                    "direction": current_direction,
-                    "packet_index": current_chunk_start_idx,
-                    "start_packet_index": current_chunk_start_idx,
-                    "end_packet_index": current_chunk_end_idx,
-                    "byte_count": len(merged_bytes),
-                    "data": bytes_to_escaped_string(merged_bytes),
-                }
-            )
-            # 开启新块
-            current_direction = direction
-            current_chunk_data = [payload_bytes]
-            current_chunk_start_idx = s_pkt.packet_index
-            current_chunk_end_idx = s_pkt.packet_index
-
-    # 合并收尾最后一个块
-    if current_direction is not None and current_chunk_data:
-        merged_bytes = b"".join(current_chunk_data)
-        chunks.append(
-            {
-                "direction": current_direction,
-                "packet_index": current_chunk_start_idx,
-                "start_packet_index": current_chunk_start_idx,
-                "end_packet_index": current_chunk_end_idx,
-                "byte_count": len(merged_bytes),
-                "data": bytes_to_escaped_string(merged_bytes),
-            }
-        )
-
-    return {
-        "protocol": proto,
-        "client_ip": client_ip,
-        "server_ip": server_ip,
-        "client_port": client_port,
-        "server_port": server_port,
-        "packet_count": len(stream_packets),
-        "byte_count": byte_count,
-        "chunks": chunks,
-    }
+    consumed = packet_count = byte_count = 0
+    next_after = None
+    cursor = after
+    try:
+        with open(file.file_path, "rb") as source:
+            for part in (
+                query.filter(Packet.packet_index > after).limit(513).yield_per(32)
+            ):
+                length = part.length or 0
+                if packet_count and (
+                    consumed + length > 256 * 1024 or packet_count == 512
+                ):
+                    next_after = cursor
+                    break
+                consumed += length
+                packet_count += 1
+                cursor = part.packet_index
+                pkt = parse_raw_packet(_read(source, part), part.linktype)
+                payload = get_transport_payload_bytes(pkt, proto)
+                if not payload:
+                    continue
+                byte_count += len(payload)
+                direction = (
+                    "client"
+                    if (part.src_ip, part.src_port) == (first.src_ip, first.src_port)
+                    else "server"
+                )
+                if not chunks or chunks[-1]["direction"] != direction:
+                    chunks.append(
+                        dict(
+                            direction=direction,
+                            packet_index=cursor,
+                            start_packet_index=cursor,
+                            data=bytearray(),
+                        )
+                    )
+                chunks[-1]["end_packet_index"] = cursor
+                chunks[-1]["data"].extend(payload)
+    except (OSError, ValueError) as exc:
+        raise HTTPException(409, "Original capture is missing or incomplete") from exc
+    for chunk in chunks:
+        chunk["byte_count"] = len(chunk["data"])
+        chunk["data"] = bytes_to_escaped_string(bytes(chunk["data"]))
+    return dict(
+        protocol=proto,
+        client_ip=first.src_ip,
+        client_port=first.src_port,
+        server_ip=first.dst_ip,
+        server_port=first.dst_port,
+        packet_count=packet_count,
+        byte_count=byte_count,
+        chunks=chunks,
+        next_after=next_after,
+    )

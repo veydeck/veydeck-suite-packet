@@ -1,7 +1,7 @@
 from datetime import UTC, datetime
 
-from sqlalchemy import DateTime, Float, ForeignKey, Index, Integer, LargeBinary, String
-from sqlalchemy.orm import Mapped, mapped_column, relationship
+from sqlalchemy import DateTime, Float, ForeignKey, Index, Integer, String
+from sqlalchemy.orm import Mapped, mapped_column
 
 from app.db.session import Base
 
@@ -11,7 +11,11 @@ class PcapFile(Base):
 
     __tablename__ = "pcap_files"
 
-    id: Mapped[str] = mapped_column(String, primary_key=True, index=True)
+    __table_args__ = {"sqlite_autoincrement": True}
+
+    storage_id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    """仅在索引内引用紧凑的整数键，避免每包及每个复合索引重复 UUID。"""
+    id: Mapped[str] = mapped_column(String, unique=True)
     """PCAP 唯一标识。"""
     filename: Mapped[str] = mapped_column(String, nullable=False)
     """存储文件名。"""
@@ -21,7 +25,7 @@ class PcapFile(Base):
     """本地存储路径。"""
     file_size: Mapped[int] = mapped_column(Integer, nullable=False)
     """文件大小，单位字节。"""
-    status: Mapped[str] = mapped_column(String, default="uploaded", nullable=False)
+    status: Mapped[str] = mapped_column(String, default="queued", nullable=False)
     """解析状态。"""
     packet_count: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
     """已解析包数量。"""
@@ -39,12 +43,14 @@ class PcapFile(Base):
     )
     """更新时间。"""
 
-    packets: Mapped[list["PacketSummary"]] = relationship(
-        "PacketSummary",
-        back_populates="pcap",
-        cascade="all, delete-orphan",
-    )
-    """关联的数据包摘要列表。"""
+    parsed_bytes: Mapped[int] = mapped_column(default=0)
+    """已提交记录对应的文件读取位置。"""
+    elapsed_seconds: Mapped[float | None] = mapped_column(Float)
+    """本次解析已用时间，不含队列等待时间。"""
+    stats_json: Mapped[str | None] = mapped_column(String)
+    """完整解析后生成的统计快照。"""
+    operation_context: Mapped[str | None] = mapped_column(String)
+    """队列跨进程重启后仍能关联原始操作。"""
 
 
 class PacketSummary(Base):
@@ -54,9 +60,9 @@ class PacketSummary(Base):
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
     """摘要唯一标识。"""
-    pcap_id: Mapped[str] = mapped_column(
-        String,
-        ForeignKey("pcap_files.id", ondelete="CASCADE"),
+    file_key: Mapped[int] = mapped_column(
+        Integer,
+        ForeignKey("pcap_files.storage_id", ondelete="CASCADE"),
         nullable=False,
     )
     """所属 PCAP 标识。"""
@@ -82,20 +88,32 @@ class PacketSummary(Base):
     """目的端口。"""
     summary: Mapped[str | None] = mapped_column(String, nullable=True)
     """数据包摘要文本。"""
-    raw_layers: Mapped[str | None] = mapped_column(String, nullable=True)
-    """JSON 序列化的协议层列表。"""
-    raw_packet: Mapped[bytes] = mapped_column(LargeBinary, nullable=False)
-    """原始数据包二进制。"""
-    anomalies: Mapped[str | None] = mapped_column(String, nullable=True)
+    file_offset: Mapped[int] = mapped_column(Integer)
+    """原始帧在文件内的起始偏移。"""
+    linktype: Mapped[int] = mapped_column(Integer)
+    """该帧所属接口的链路类型。"""
+    transport: Mapped[str | None] = mapped_column(String)
+    """与应用协议区分的传输层类型。"""
+    initial_syn: Mapped[bool] = mapped_column(default=False)
+    """用于确定双向流发起端的首个 SYN 标志。"""
+    anomalies: Mapped[str | None] = mapped_column(String)
     """异常类型标识列表，以逗号分隔。"""
 
-    pcap: Mapped[PcapFile] = relationship("PcapFile", back_populates="packets")
-    """所属 PCAP 记录。"""
 
+Index(
+    "idx_file_packet", PacketSummary.file_key, PacketSummary.packet_index, unique=True
+)
+for field in ("protocol", "src_ip", "dst_ip", "src_port", "dst_port"):
+    Index(
+        f"idx_file_{field}",
+        PacketSummary.file_key,
+        getattr(PacketSummary, field),
+        PacketSummary.packet_index,
+    )
 
-# 建立索引优化查询性能
-Index("idx_packet_pcap_id", PacketSummary.pcap_id)
-Index("idx_packet_protocol", PacketSummary.protocol)
-Index("idx_packet_src_ip", PacketSummary.src_ip)
-Index("idx_packet_dst_ip", PacketSummary.dst_ip)
-Index("idx_packet_ports", PacketSummary.src_port, PacketSummary.dst_port)
+Index(
+    "idx_flow_syn",
+    PacketSummary.file_key,
+    PacketSummary.packet_index,
+    sqlite_where=PacketSummary.initial_syn.is_(True),
+)

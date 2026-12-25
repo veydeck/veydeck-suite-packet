@@ -1,21 +1,25 @@
 """初始化流量解析服务，使用项目清单中的套件版本。"""
 
-import tomllib
 import hmac
-import os
-from pathlib import Path
 import logging
+import os
+import tomllib
+from contextlib import asynccontextmanager
+from pathlib import Path
+from threading import Event, Thread
+
 from fastapi import FastAPI, HTTPException
-from starlette.responses import PlainTextResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.exceptions import HTTPException as StarletteHTTPException
+from starlette.responses import PlainTextResponse
 
-from app.core.config import settings
-from app.db.session import init_db
-from app.api.pcaps import router as pcaps_router
-from app.api.packets import router as packets_router
-from app.api.stats import router as stats_router
 from app.api.builders import router as builders_router
+from app.api.packets import router as packets_router
+from app.api.pcaps import router as pcaps_router
+from app.api.stats import router as stats_router
+from app.core.config import settings
+from app.db.session import SessionLocal, init_db
+from app.services.pcap_parser import recover, run_queue, wake
 
 # 设置基本日志
 logging.basicConfig(
@@ -24,17 +28,29 @@ logging.basicConfig(
 )
 logger = logging.getLogger(__name__)
 
-# 初始化数据库结构
-try:
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    """只在应用启动时恢复队列，关闭时等待工作线程释放文件和数据库。"""
     init_db()
-    logger.info("Database tables initialized successfully.")
-except Exception as e:
-    logger.error(f"Failed to initialize database: {e}")
-    raise
+    with SessionLocal() as db:
+        recover(db)
+    for path in settings.UPLOAD_DIR.glob("*.part"):
+        path.unlink(missing_ok=True)
+    stop = Event()
+    worker = Thread(target=run_queue, args=(stop,), name="pcap-indexer")
+    worker.start()
+    try:
+        yield
+    finally:
+        stop.set()
+        wake.set()
+        worker.join()
+
 
 with (Path(__file__).resolve().parents[1] / "pyproject.toml").open("rb") as manifest:
     version = tomllib.load(manifest)["project"]["version"]
-app = FastAPI(title=settings.PROJECT_NAME, version=version)
+app = FastAPI(title=settings.PROJECT_NAME, version=version, lifespan=lifespan)
 
 entry_token = Path(os.environ["VEYDECK_ENTRY_TOKEN_FILE"]).read_bytes().strip()
 if not entry_token:

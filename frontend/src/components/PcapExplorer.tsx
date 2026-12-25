@@ -41,6 +41,9 @@ interface PcapExplorerProps {
     downloadRaw: string;
     delete: string;
     uploaded: string;
+    cancelTask: string;
+    retryTask: string;
+    scope: string;
     empty: string;
     select: string;
     loadingList: string;
@@ -59,6 +62,7 @@ interface PcapExplorerProps {
   onRefresh: () => void;
   onUpload: (file: File) => void;
   onSelectPcap: (pcap: PcapFile) => void;
+  onTask: (id: string, action: "cancel" | "retry") => void;
   onDeletePcap: (pcapId: string) => void;
   onChangePage: (page: number) => void;
   onChangeFilters: (filters: PacketFilters) => void;
@@ -71,7 +75,9 @@ const statusTagType: Record<
   PcapFile["status"],
   "default" | "primary" | "success" | "danger"
 > = {
-  uploaded: "default",
+  queued: "default",
+  cancelled: "default",
+  partial: "danger",
   parsing: "primary",
   parsed: "success",
   failed: "danger",
@@ -112,6 +118,7 @@ export function PcapExplorer({
   onUpload,
   onSelectPcap,
   onDeletePcap,
+  onTask,
   onChangePage,
   onChangeFilters,
   onOpenStats,
@@ -186,7 +193,7 @@ export function PcapExplorer({
       minWidth: 180,
       renderCell: (row) => endpoint(row.dst_ip, row.dst_port, row.dst_mac),
     },
-    { prop: "length", label: labels.table.length, width: 104, align: "right" },
+    { prop: "length", label: labels.table.length, width: 122, align: "right" },
     { prop: "summary", label: labels.table.summary, minWidth: 260 },
   ];
 
@@ -253,28 +260,17 @@ export function PcapExplorer({
               pcaps.map((pcap) => (
                 <div
                   className={`packet-file-item ${selectedPcap?.id === pcap.id ? "is-active" : ""}`}
-                  aria-disabled={pcap.status !== "parsed"}
                   key={pcap.id}
                   data-ui="pcap-item"
-                  aria-pressed={selectedPcap?.id === pcap.id}
-                  role="button"
-                  tabIndex={pcap.status === "parsed" ? 0 : -1}
-                  onClick={() => {
-                    if (pcap.status === "parsed") onSelectPcap(pcap);
-                  }}
-                  onKeyDown={(event) => {
-                    if (
-                      event.target !== event.currentTarget ||
-                      pcap.status !== "parsed"
-                    )
-                      return;
-                    if (event.key === "Enter" || event.key === " ") {
-                      event.preventDefault();
-                      onSelectPcap(pcap);
-                    }
-                  }}
+                  data-status={pcap.status}
                 >
-                  <div className="packet-file-main">
+                  <button
+                    className="packet-file-main"
+                    type="button"
+                    data-ui="select-pcap"
+                    aria-pressed={selectedPcap?.id === pcap.id}
+                    onClick={() => onSelectPcap(pcap)}
+                  >
                     <span
                       className="packet-file-name"
                       title={pcap.original_filename}
@@ -292,11 +288,52 @@ export function PcapExplorer({
                         {pcap.error_message}
                       </span>
                     ) : null}
-                  </div>
+                    {pcap.status === "parsing" && (
+                      <span
+                        className="packet-progress"
+                        data-ui="parse-progress"
+                      >
+                        <progress
+                          aria-label={labels.status.parsing}
+                          value={pcap.parsed_bytes}
+                          max={pcap.file_size || 1}
+                        />
+                        {formatBytes(pcap.parsed_bytes)} ·{" "}
+                        {Math.floor(
+                          (1000 * pcap.parsed_bytes) / (pcap.file_size || 1),
+                        ) / 10}
+                        % · {Math.floor((pcap.elapsed_seconds ?? 0) / 60)}:
+                        {String(
+                          Math.floor((pcap.elapsed_seconds ?? 0) % 60),
+                        ).padStart(2, "0")}
+                      </span>
+                    )}
+                  </button>
                   <div className="packet-file-actions">
                     <VeyTag type={statusTagType[pcap.status]}>
                       {labels.status[pcap.status]}
                     </VeyTag>
+                    {pcap.status === "queued" || pcap.status === "parsing" ? (
+                      <VeyButton
+                        type="secondary"
+                        data-ui="cancel-parse"
+                        size="small"
+                        onClick={() => onTask(pcap.id, "cancel")}
+                      >
+                        {labels.cancelTask}
+                      </VeyButton>
+                    ) : (
+                      pcap.status !== "parsed" && (
+                        <VeyButton
+                          type="secondary"
+                          size="small"
+                          data-ui="retry-parse"
+                          onClick={() => onTask(pcap.id, "retry")}
+                        >
+                          {labels.retryTask}
+                        </VeyButton>
+                      )
+                    )}
                     <VeyButton
                       type="danger"
                       size="small"
@@ -316,7 +353,29 @@ export function PcapExplorer({
       }
       right={
         <section className="packet-main-panel" data-slot="packet-list">
-          {selectedPcap?.status !== "parsed" ? (
+          {selectedPcap && selectedPcap.status !== "parsed" && (
+            <div className="packet-parse-scope" data-ui="analysis-scope">
+              <span>
+                {labels.status[selectedPcap.status]} ·{" "}
+                {labels.scope.replace(
+                  "{count}",
+                  String(selectedPcap.packet_count),
+                )}
+              </span>
+              <VeyButton
+                size="small"
+                type="secondary"
+                onClick={() =>
+                  window.open(packetApi.downloadUrl(selectedPcap.id))
+                }
+              >
+                {labels.downloadRaw}
+              </VeyButton>
+            </div>
+          )}
+          {!selectedPcap ||
+          (selectedPcap.status !== "parsed" &&
+            selectedPcap.packet_count === 0) ? (
             <div className="packet-empty-wrap">
               <VeyEmpty
                 description={
@@ -387,20 +446,21 @@ export function PcapExplorer({
                     type="secondary"
                     size="small"
                     data-ui="open-stats"
-                    disabled={selectedPcap.status !== "parsed"}
                     onClick={onOpenStats}
                   >
                     {labels.stats}
                   </VeyButton>
-                  <VeyButton
-                    type="secondary"
-                    size="small"
-                    onClick={() =>
-                      window.open(packetApi.downloadUrl(selectedPcap.id))
-                    }
-                  >
-                    {labels.downloadRaw}
-                  </VeyButton>
+                  {selectedPcap.status === "parsed" && (
+                    <VeyButton
+                      type="secondary"
+                      size="small"
+                      onClick={() =>
+                        window.open(packetApi.downloadUrl(selectedPcap.id))
+                      }
+                    >
+                      {labels.downloadRaw}
+                    </VeyButton>
+                  )}
                 </div>
               </div>
 

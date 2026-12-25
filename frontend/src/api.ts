@@ -66,6 +66,14 @@ export const packetApi = {
     });
   },
 
+  /** 在套件端取消或重新排队，原始文件保持不变。 */
+  changeTask(pcapId: string, action: "cancel" | "retry") {
+    return requestJson<PcapFile>(
+      `/api/pcaps/${encodeURIComponent(pcapId)}/${action}`,
+      { method: "POST" },
+    );
+  },
+
   deletePcap(pcapId: string) {
     return requestJson<{ message: string }>(
       `/api/pcaps/${encodeURIComponent(pcapId)}`,
@@ -81,11 +89,13 @@ export const packetApi = {
     pageSize: number,
     filters: PacketFilters,
     signal: AbortSignal,
+    after?: number,
   ) {
     const params = new URLSearchParams({
       page: String(page),
       page_size: String(pageSize),
     });
+    if (after !== undefined) params.set("after", String(after));
     if (filters.protocol) params.set("protocol", filters.protocol);
     if (filters.srcIp) params.set("src_ip", filters.srcIp);
     if (filters.dstIp) params.set("dst_ip", filters.dstIp);
@@ -108,9 +118,9 @@ export const packetApi = {
     );
   },
 
-  followStream(pcapId: string, packetIndex: number) {
+  followStream(pcapId: string, packetIndex: number, after: number) {
     return requestJson<FollowStreamResponse>(
-      `/api/pcaps/${encodeURIComponent(pcapId)}/packets/${packetIndex}/follow-stream`,
+      `/api/pcaps/${encodeURIComponent(pcapId)}/packets/${packetIndex}/follow-stream?after=${after}`,
     );
   },
 

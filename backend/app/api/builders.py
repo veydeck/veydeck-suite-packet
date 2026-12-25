@@ -1,9 +1,16 @@
+import json
 import uuid
 from pathlib import Path
 
 from fastapi import APIRouter, Depends, HTTPException, Request
-from sqlalchemy.orm import Session
 from scapy.utils import wrpcap
+from sqlalchemy import insert
+from sqlalchemy.orm import Session
+from veydeck_suite_runtime import (
+    OperationImpact,
+    OperationOutcome,
+    operation_context_from_headers,
+)
 
 from app.core.config import settings
 from app.db.session import get_db
@@ -15,15 +22,12 @@ from app.schemas.schemas import (
     PcapBuildRequest,
     PcapBuildResponse,
 )
+from app.services.capture_reader import frames
+from app.services.frame_summary import TcpHistory, summarize
+from app.services.operation_audit import emit, pcap_event
 from app.services.packet_builder import build_packet_from_spec, get_builder_schema
 from app.services.packet_detail import packet_to_detail
-from app.services.pcap_parser import packet_to_summary_dict
-from app.services.operation_audit import emit, pcap_event
-from veydeck_suite_runtime import (
-    OperationImpact,
-    OperationOutcome,
-    operation_context_from_headers,
-)
+from app.services.statistics import snapshot
 
 router = APIRouter()
 
@@ -128,6 +132,7 @@ def build_pcap(
             original_filename=filename,
             file_path=str(file_path),
             file_size=file_size,
+            parsed_bytes=file_size,
             status="parsed",  # 已经是解析过的了
             packet_count=len(scapy_packets),
         )
@@ -136,13 +141,16 @@ def build_pcap(
         db.flush()
 
         # 批量入库包摘要，这样生成的文件可以直接在列表和详情里看！
-        summaries = []
-        for index, pkt in enumerate(scapy_packets):
-            summary_data = packet_to_summary_dict(index + 1, pkt)
-            summary_data["pcap_id"] = pcap_id
-            summaries.append(summary_data)
-
-        db.bulk_insert_mappings(PacketSummary, summaries)
+        history = TcpHistory()
+        summaries = [
+            summarize(pcap_record.storage_id, index, frame, history)
+            for index, frame in enumerate(frames(file_path), 1)
+        ]
+        if summaries:
+            db.connection().execute(insert(PacketSummary), summaries)
+        pcap_record.stats_json = json.dumps(
+            snapshot(db, pcap_record.storage_id, len(summaries))
+        )
         db.commit()
     except Exception as e:
         db.rollback()

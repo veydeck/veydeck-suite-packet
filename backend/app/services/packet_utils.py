@@ -6,11 +6,19 @@ from scapy.layers.inet6 import IPv6
 from scapy.layers.l2 import Ether
 from scapy.packet import Packet, Padding
 
-
 TransportProtocol = Literal["TCP", "UDP"]
 
 
-def parse_raw_packet(raw_packet: bytes) -> Packet:
+def parse_raw_packet(raw_packet: bytes, linktype: int | None = None) -> Packet:
+    """抓包优先使用接口链路类型，缺少文件头的构造器预览自行识别。"""
+    if linktype is not None:
+        decoder = conf.l2types.get(linktype, conf.raw_layer)
+        if not callable(decoder):
+            return conf.raw_layer(raw_packet)
+        try:
+            return decoder(raw_packet)
+        except Exception:
+            return conf.raw_layer(raw_packet)
     pkt = None
     try:
         pkt = Ether(raw_packet)

@@ -399,6 +399,7 @@ export default function App() {
     listFailed,
     uploading,
     uploadPcap,
+    changeTask,
     deletePcapId,
     setDeletePcapId,
     confirmDeletePcap,
@@ -408,15 +409,29 @@ export default function App() {
     setFilters,
   } = usePcapLibrary(addToast);
   const fileId =
-    selectedPcap?.status === "parsed" ? selectedPcap.id : undefined;
+    selectedPcap &&
+    (selectedPcap.status === "parsed" || selectedPcap.packet_count > 0)
+      ? selectedPcap.id
+      : undefined;
   const { packets, totalPackets, loadingPackets, pageFailed, retryPage } =
-    usePacketPage(fileId, page, pageSize, filters, addToast);
+    usePacketPage(
+      fileId,
+      selectedPcap?.packet_count ?? 0,
+      page,
+      pageSize,
+      filters,
+      addToast,
+    );
   const detail = useDetailDialog<PacketDetail>(fileId);
   const stats = useDetailDialog<StatsData>(fileId);
   const stream = useDetailDialog<FollowStreamResponse>(fileId);
   const [selectedPacketIndex, setSelectedPacketIndex] = useState<number | null>(
     null,
   );
+  const [streamPosition, setStreamPosition] = useState({
+    index: 0,
+    cursors: [0],
+  });
   const [streamProto, setStreamProto] = useState("TCP");
 
   const [builderLayers, setBuilderLayers] = useState<LayerSpec[]>([]);
@@ -537,7 +552,8 @@ export default function App() {
   };
 
   /** 会话窗口只显示所选帧对应的结果。 */
-  function handleFollowStream(index: number) {
+  function handleFollowStream(index: number, cursors = [0]) {
+    setStreamPosition({ index, cursors });
     if (!fileId) return;
     setStreamProto(
       (
@@ -545,7 +561,7 @@ export default function App() {
       ).toUpperCase(),
     );
     void stream.open(
-      () => packetApi.followStream(fileId, index),
+      () => packetApi.followStream(fileId, index, cursors.at(-1) ?? 0),
       (error) => addToast("error", dict.actions.followStream, error.message),
     );
   }
@@ -676,6 +692,9 @@ export default function App() {
 
       status: dict.pcaps.status,
       meta: dict.pcaps.meta,
+      cancelTask: dict.pcaps.cancelTask,
+      retryTask: dict.pcaps.retryTask,
+      scope: dict.pcaps.scope,
       protocol: dict.filters.protocol,
       allProtocols: dict.filters.allProtocols,
       srcIp: dict.filters.srcIp,
@@ -720,6 +739,7 @@ export default function App() {
             labels={pcapLabels}
             onRefresh={() => void fetchPcaps()}
             onUpload={uploadPcap}
+            onTask={changeTask}
             onSelectPcap={selectPcap}
             onDeletePcap={setDeletePcapId}
             onChangePage={setPage}
@@ -829,6 +849,17 @@ export default function App() {
         stats={stats.data}
         labels={{
           ...dict.stats,
+          title:
+            stats.data &&
+            (selectedPcap?.status !== "parsed" ||
+              selectedPcap.packet_count !== stats.data.total_packets)
+              ? dict.stats.title +
+                " · " +
+                dict.pcaps.scope.replace(
+                  "{count}",
+                  String(stats.data.total_packets),
+                )
+              : dict.stats.title,
           retry: dict.actions.retry,
           close: dict.actions.close,
         }}
@@ -841,6 +872,21 @@ export default function App() {
         loading={stream.loading}
         proto={streamProto}
         data={stream.data}
+        segment={streamPosition.cursors.length}
+        onPrevious={() =>
+          handleFollowStream(
+            streamPosition.index,
+            streamPosition.cursors.slice(0, -1),
+          )
+        }
+        onNext={() => {
+          const next = stream.data?.next_after;
+          if (next)
+            handleFollowStream(streamPosition.index, [
+              ...streamPosition.cursors,
+              next,
+            ]);
+        }}
         labels={{
           ...dict.stream,
           retry: dict.actions.retry,

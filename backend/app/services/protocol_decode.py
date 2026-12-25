@@ -7,7 +7,6 @@ from scapy.packet import Packet
 
 from app.services.packet_utils import get_transport_payload_bytes
 
-
 TLS_CONTENT_TYPES = {
     20: "ChangeCipherSpec",
     21: "Alert",
@@ -366,6 +365,11 @@ def decode_application_protocols(pkt: Packet) -> list[dict[str, Any]]:
         payload = get_transport_payload_bytes(pkt, "UDP")
         ports.update({int(pkt[UDP].sport), int(pkt[UDP].dport)})
 
+    return decode_payload(payload, ports)
+
+
+def decode_payload(payload: bytes | None, ports: set[int]) -> list[dict[str, Any]]:
+    """摘要路径和详情共用应用层识别规则。"""
     if not payload:
         return []
 

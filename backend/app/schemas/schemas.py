@@ -1,5 +1,6 @@
 from datetime import datetime
 from typing import Any, Dict, List, Optional
+
 from pydantic import BaseModel, ConfigDict, Field
 
 
@@ -15,6 +16,8 @@ class PcapFileResponse(PcapFileBase):
 
     id: str
     status: str
+    parsed_bytes: int
+    elapsed_seconds: float | None = None
     packet_count: int
     error_message: Optional[str] = None
     created_at: datetime
@@ -153,6 +156,7 @@ class StreamChunk(BaseModel):
 
 
 class FollowStreamResponse(BaseModel):
+    next_after: int | None = None
     protocol: str
     client_ip: str
     server_ip: str
