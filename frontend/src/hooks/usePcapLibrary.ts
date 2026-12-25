@@ -83,6 +83,16 @@ export function usePcapLibrary(addToast: Notify) {
     [addToast, dict.pcaps.listLoadFailed],
   );
 
+  /** 复用已打开的工作区，刷新列表后按成品 ID 定位，避免旧筛选条件隐藏新数据。 */
+  function openImported(id: string) {
+    imported.current = id;
+    if (selectedId !== id) {
+      setFilters({ protocol: "", srcIp: "", dstIp: "", port: "" });
+      setDeletePcapId(null);
+    }
+    void fetchPcaps();
+  }
+
   const initialRead = useEffectEvent(() => void fetchPcaps(false));
   useEffect(() => {
     initialRead();
@@ -164,6 +174,7 @@ export function usePcapLibrary(addToast: Notify) {
     pcaps,
     selectedPcap,
     selectPcap,
+    openImported,
     fetchPcaps,
     loadingPcaps,
     listFailed,

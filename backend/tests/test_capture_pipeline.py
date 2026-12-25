@@ -380,3 +380,105 @@ def test_delete_while_parsing(service, monkeypatch):
     assert call(app, "GET", url).status_code == 404
     assert db.query(PacketSummary).count() == 0
     assert not list(settings.UPLOAD_DIR.iterdir())
+
+
+def test_simulation_import_is_atomic_and_scoped(service):
+    """重复提交只注册一份解析任务，独立上传、不同安装及新成品互不合并。"""
+    from concurrent.futures import ThreadPoolExecutor
+    from pathlib import Path
+    from uuid import uuid4
+
+    app, db = service
+    instance, artifact = str(uuid4()), str(uuid4())
+    data = capture(datagram())
+
+    def submit(source=instance, item=artifact):
+        """模拟 Agent 已核验的来源。"""
+        result = call(
+            app,
+            "POST",
+            "/from-simulation",
+            headers={
+                "x-veydeck-source-instance": source,
+                "x-veydeck-source-artifact": item,
+            },
+            files={"file": ("same.pcap", data)},
+        )
+        assert result.status_code == 200, result.text
+        return result.json()["id"]
+
+    def lookup():
+        """查询只返回仍可用的关联文件。"""
+        return call(
+            app,
+            "POST",
+            "/sources/lookup",
+            headers={"x-veydeck-source-instance": instance},
+            json=[artifact],
+        ).json()
+
+    assert call(app, "POST", "/from-simulation").status_code == 403
+    assert call(app, "POST", "/sources/lookup", json=[artifact]).status_code == 403
+    assert lookup() == {}
+    with ThreadPoolExecutor(2) as workers:
+        first, second = [workers.submit(submit) for _ in range(2)]
+        initial = first.result()
+        assert initial == second.result()
+    assert lookup() == {artifact: initial}
+    assert len(list(settings.UPLOAD_DIR.iterdir())) == 1
+    assert (
+        len(
+            {
+                initial,
+                submit(str(uuid4())),
+                submit(item=str(uuid4())),
+                upload(app, data)[1:],
+            }
+        )
+        == 4
+    )
+    assert call(app, "DELETE", "/" + initial).is_success
+    assert lookup() == {}
+    replaced = submit()
+    assert replaced != initial
+    file = db.scalars(select(PcapFile).where(PcapFile.id == replaced)).one()
+    Path(file.file_path).unlink()
+    assert lookup() == {}
+    latest = submit()
+    assert latest != replaced
+    broken = Path(
+        db.scalars(select(PcapFile).where(PcapFile.id == latest)).one().file_path
+    )
+    broken.write_bytes(b"incomplete")
+    assert lookup() == {}
+    assert submit() != latest
+    assert not broken.exists()
+    assert not list(settings.UPLOAD_DIR.glob("*.part"))
+
+
+def test_upgrade_preserves_indexed_capture(service):
+    """已有摘要库增补成品索引时，不重新排队或重写手动上传的文件。"""
+    app, db = service
+    existing = upload(app, capture(datagram()))[1:]
+    assert parser.parse_next(db, Event())
+    db.close()
+    engine = db.get_bind()
+    with engine.begin() as connection:
+        connection.exec_driver_sql("DROP INDEX uq_pcap_source")
+        for name in (
+            "source_type",
+            "source_suite_id",
+            "source_instance_id",
+            "source_artifact_id",
+        ):
+            connection.exec_driver_sql(f"ALTER TABLE pcap_files DROP COLUMN {name}")
+    init_db(engine)
+    init_db(engine)
+    restored = db.scalars(select(PcapFile)).one()
+    assert restored.id == existing
+    assert restored.status == "parsed" and restored.packet_count == 1
+    assert restored.source_artifact_id is None
+    assert any(
+        index["name"] == "uq_pcap_source"
+        for index in inspect(engine).get_indexes("pcap_files")
+    )

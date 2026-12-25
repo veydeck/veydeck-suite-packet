@@ -17,6 +17,11 @@ class PcapFile(Base):
     """仅在索引内引用紧凑的整数键，避免每包及每个复合索引重复 UUID。"""
     id: Mapped[str] = mapped_column(String, unique=True)
     """PCAP 唯一标识。"""
+    source_type: Mapped[str | None] = mapped_column(String)
+    source_suite_id: Mapped[str | None] = mapped_column(String)
+    source_instance_id: Mapped[str | None] = mapped_column(String)
+    source_artifact_id: Mapped[str | None] = mapped_column(String)
+    """节点受信导入来源。普通上传和手动构造的来源为空。"""
     filename: Mapped[str] = mapped_column(String, nullable=False)
     """存储文件名。"""
     original_filename: Mapped[str] = mapped_column(String, nullable=False)
@@ -51,6 +56,16 @@ class PcapFile(Base):
     """完整解析后生成的统计快照。"""
     operation_context: Mapped[str | None] = mapped_column(String)
     """队列跨进程重启后仍能关联原始操作。"""
+
+
+source_index = Index(
+    "uq_pcap_source",
+    PcapFile.source_type,
+    PcapFile.source_suite_id,
+    PcapFile.source_instance_id,
+    PcapFile.source_artifact_id,
+    unique=True,
+)
 
 
 class PacketSummary(Base):

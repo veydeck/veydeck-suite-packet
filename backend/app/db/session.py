@@ -58,7 +58,22 @@ def init_db(database: Engine = engine):
             )
             connection.exec_driver_sql("DROP TABLE IF EXISTS packet_summaries")
             connection.exec_driver_sql("DROP TABLE pcap_files")
+        from app.models.models import source_index
+
+        if not rebuild and schema.has_table("pcap_files"):
+            existing = {col["name"] for col in schema.get_columns("pcap_files")}
+            for name in (
+                "source_type",
+                "source_suite_id",
+                "source_instance_id",
+                "source_artifact_id",
+            ):
+                if name not in existing:
+                    connection.exec_driver_sql(
+                        f"ALTER TABLE pcap_files ADD COLUMN {name} TEXT"
+                    )
         Base.metadata.create_all(bind=connection)
+        source_index.create(connection, checkfirst=True)
         if rebuild:
             connection.exec_driver_sql("""
                 INSERT INTO pcap_files (id,filename,original_filename,file_path,file_size,created_at,updated_at,status,packet_count,parsed_bytes)

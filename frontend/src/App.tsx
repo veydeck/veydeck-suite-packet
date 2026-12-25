@@ -1,4 +1,5 @@
-import { useEffect, useMemo, useState } from "react";
+import { suiteBridge } from "./suiteBridge";
+import { useEffectEvent, useEffect, useMemo, useState } from "react";
 import { VeyButton, VeyModal, VeyTabs, VeyToast } from "@veydeck/react";
 import { ApiError, packetApi, toApiUrl } from "./api";
 import { BuilderPanel } from "./components/BuilderPanel";
@@ -394,6 +395,7 @@ export default function App() {
     pcaps,
     selectedPcap,
     selectPcap,
+    openImported,
     fetchPcaps,
     loadingPcaps,
     listFailed,
@@ -408,6 +410,28 @@ export default function App() {
     filters,
     setFilters,
   } = usePcapLibrary(addToast);
+  /** 已打开的窗口收到新的成品定位请求时保留构造器状态和窗口上下文。 */
+  const openCapture = useEffectEvent((id: string) => {
+    setActiveTab("pcaps");
+    setSelectedPacketIndex(null);
+    openImported(id);
+  });
+  useEffect(() => {
+    if (window.parent === window) return;
+    const unsubscribe = suiteBridge.onMessage<{ pcapId: string }>(
+      "host:packet:select",
+      ({ payload }, event) => {
+        if (
+          event.source === window.parent &&
+          event.origin === location.origin &&
+          typeof payload?.pcapId === "string"
+        )
+          openCapture(payload.pcapId);
+      },
+    );
+    suiteBridge.postMessage("suite:packet:ready");
+    return unsubscribe;
+  }, []);
   const fileId =
     selectedPcap &&
     (selectedPcap.status === "parsed" || selectedPcap.packet_count > 0)
