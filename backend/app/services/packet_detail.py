@@ -4,6 +4,7 @@ from typing import Any
 from scapy.layers.inet import TCP, UDP
 from scapy.packet import Packet
 
+from app.services.http_message import inspect_http
 from app.services.packet_utils import parse_raw_packet
 from app.services.protocol_decode import decode_application_protocols
 
@@ -46,7 +47,7 @@ def scapy_value_to_json(value: Any) -> Any:
     return str(value)
 
 
-def _transport_payload_range(pkt: Packet, frame: bytes) -> dict[str, int] | None:
+def _transport_payload_info(pkt: Packet, frame: bytes) -> dict[str, Any]:
     """定位首个 TCP/UDP 的原始载荷，避免从已解压或拆分的应用层重新序列化。"""
     offset = 0
     layer = pkt
@@ -54,25 +55,31 @@ def _transport_payload_range(pkt: Packet, frame: bytes) -> dict[str, int] | None
         # 逐层累计实际解码的头长，包含链路封装、IP 选项和 IPv6 扩展头。
         header = layer.raw_packet_cache
         if header is None:
-            return None
+            return {"transport_payload": None}
         offset += len(header)
         layer = layer.payload
 
     if not layer or not frame.startswith(layer.original, offset):
-        return None
+        return {"transport_payload": None}
 
     # IP 解码已从传输层 original 中分离链路填充。截短帧只保留实际捕获的字节。
     length = len(layer.original)
     if isinstance(layer, TCP):
         header_length = layer.dataofs * 4
         if header_length < 20:
-            return None
+            return {"transport_payload": None}
     else:
         header_length = 8
         length = min(length, layer.len)
     if header_length > length:
-        return None
-    return {"offset": offset + header_length, "length": length - header_length}
+        return {"transport_payload": None}
+    start = offset + header_length
+    info: dict[str, Any] = {
+        "transport_payload": {"offset": start, "length": length - header_length}
+    }
+    if isinstance(layer, TCP):
+        info.update(inspect_http(frame[start : offset + length]))
+    return info
 
 
 def packet_to_detail(
@@ -96,11 +103,11 @@ def packet_to_detail(
             break
 
     return {
+        **_transport_payload_info(pkt, raw_packet),
         "index": index,
         "summary": pkt.summary() if hasattr(pkt, "summary") else "",
         "length": len(raw_packet),
         "layers": layers,
         "hex": raw_packet.hex(),
-        "transport_payload": _transport_payload_range(pkt, raw_packet),
         "protocol_insights": decode_application_protocols(pkt),
     }

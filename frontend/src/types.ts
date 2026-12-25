@@ -47,14 +47,38 @@ export interface ProtocolInsight {
   fields: Record<string, unknown>;
 }
 
-export interface PacketDetail {
+/** 头部使用有序行保留重复字段和冒号后的原始空白。 */
+export interface HttpHeader {
+  name: string;
+  value: string;
+  whitespace: string;
+}
+
+/** 结构化消息只表示一个 TCP 段内边界明确的 HTTP/1.x 载荷。 */
+export interface HttpMessage {
+  kind: "request" | "response";
+  version: "1.0" | "1.1";
+  method: string;
+  target: string;
+  status: string;
+  reason: string;
+  headers: HttpHeader[];
+  body_format: "text" | "json" | "hex";
+  body: string;
+}
+
+interface PayloadInfo {
+  transport_payload: { offset: number; length: number } | null;
+  http: HttpMessage | null;
+  http_issue: string | null;
+}
+
+export interface PacketDetail extends PayloadInfo {
   index: number;
   summary: string;
   length: number;
   layers: PacketLayer[];
   hex: string;
-  /** 原始帧内的字节范围，不包含传输层头和尾部填充。 */
-  transport_payload: { offset: number; length: number } | null;
   protocol_insights: ProtocolInsight[];
 }
 
@@ -74,6 +98,7 @@ export interface StatsData {
 }
 
 export interface LayerSpec {
+  http?: HttpMessage;
   name: string;
   fields: Record<string, string>;
 }
@@ -110,7 +135,7 @@ export interface BuilderPacket {
   summary: string;
 }
 
-export interface PacketPreviewResponse {
+export interface PacketPreviewResponse extends PayloadInfo {
   summary: string;
   layers: PacketLayer[];
   hex: string;

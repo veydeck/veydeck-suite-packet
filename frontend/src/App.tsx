@@ -2,6 +2,7 @@ import { suiteBridge } from "./suiteBridge";
 import { useEffectEvent, useEffect, useMemo, useState } from "react";
 import { VeyButton, VeyModal, VeyTabs, VeyToast } from "@veydeck/react";
 import { ApiError, packetApi, toApiUrl } from "./api";
+import { httpLayer } from "./httpEditor";
 import { mapDetailToBuilderLayers } from "./packetToBuilder";
 import { BuilderPanel } from "./components/BuilderPanel";
 import { PacketDetailDrawer } from "./components/PacketDetailDrawer";
@@ -85,12 +86,7 @@ const httpRequestLayers: LayerSpec[] = [
     name: "TCP",
     fields: { sport: "49152", dport: "80", flags: "PA", seq: "1" },
   },
-  {
-    name: "Raw",
-    fields: {
-      load: "GET / HTTP/1.1\\r\\nHost: example.com\\r\\nUser-Agent: Veydeck-Packet/0.1.0-alpha.1\\r\\nAccept: */*\\r\\nConnection: close\\r\\n\\r\\n",
-    },
-  },
+  httpLayer("request"),
 ];
 
 const httpResponseLayers: LayerSpec[] = [
@@ -103,12 +99,7 @@ const httpResponseLayers: LayerSpec[] = [
     name: "TCP",
     fields: { sport: "80", dport: "49152", flags: "PA", seq: "1", ack: "1" },
   },
-  {
-    name: "Raw",
-    fields: {
-      load: 'HTTP/1.1 200 OK\\r\\nContent-Type: application/json\\r\\nContent-Length: 34\\r\\nConnection: close\\r\\n\\r\\n{"status":"ok","source":"veydeck"}',
-    },
-  },
+  httpLayer("response"),
 ];
 
 const templates: Record<string, LayerSpec[]> = {
@@ -157,11 +148,9 @@ const templates: Record<string, LayerSpec[]> = {
   ],
 };
 
+/** 保持待导出副本及编辑草稿的 HTTP 头部列表相互独立。 */
 function cloneLayers(layers: LayerSpec[]) {
-  return layers.map((layer) => ({
-    name: layer.name,
-    fields: { ...layer.fields },
-  }));
+  return structuredClone(layers);
 }
 
 function defaultFieldsForLayer(schema: BuilderLayerSpec[], layerName: string) {
@@ -259,7 +248,13 @@ export default function App() {
     null,
   );
   const [selectedTemplate, setSelectedTemplate] = useState("");
-  const [preview, setPreview] = useState<PacketPreviewResponse | null>(null);
+  // 只允许使用与当前草稿完全对应的预览进行转换和保存。
+  const [previewResult, setPreview] = useState<{
+    layers: LayerSpec[];
+    data: PacketPreviewResponse;
+  } | null>(null);
+  const preview =
+    previewResult?.layers === builderLayers ? previewResult.data : null;
   const [previewError, setPreviewError] = useState<string | null>(null);
   const [previewLoading, setPreviewLoading] = useState(false);
   const [outputFilename, setOutputFilename] = useState("generated.pcap");
@@ -313,7 +308,7 @@ export default function App() {
       setPreviewError(null);
       try {
         const result = await packetApi.previewPacket(builderLayers);
-        if (active) setPreview(result);
+        if (active) setPreview({ layers: builderLayers, data: result });
       } catch (error) {
         if (!active) return;
         setPreview(null);
@@ -357,6 +352,7 @@ export default function App() {
       }
       const { layers, skippedLayers } = result;
       setBuilderLayers(layers);
+      setSelectedTemplate("");
       setEditingPacketIndex(null);
       setActiveTab("builder");
       detail.close();
@@ -397,7 +393,23 @@ export default function App() {
       );
   }
 
+  /** 空白构造器快速创建请求模板，已有 TCP 栈则只插入 HTTP 层。 */
   const addLayer = (name: string) => {
+    if (name === "HTTP") {
+      setBuilderLayers((current) => {
+        if (!current.length) return cloneLayers(httpRequestLayers);
+        const next = [...current];
+        next.splice(
+          current.at(-1)?.name === "Padding"
+            ? current.length - 1
+            : current.length,
+          0,
+          httpLayer("request"),
+        );
+        return next;
+      });
+      return;
+    }
     setBuilderLayers((current) => [
       ...current,
       { name, fields: defaultFieldsForLayer(builderSchema, name) },
@@ -588,9 +600,9 @@ export default function App() {
             pendingPackets={builderPackets}
             editingPacketIndex={editingPacketIndex}
             selectedTemplate={selectedTemplate}
-            preview={preview}
+            preview={previewResult?.data ?? null}
             previewError={previewError}
-            previewLoading={previewLoading}
+            previewLoading={previewLoading || (!!previewResult && !preview)}
             outputFilename={outputFilename}
             building={buildingPcap}
             labels={{
@@ -609,6 +621,11 @@ export default function App() {
             onRemoveLayer={(index) =>
               setBuilderLayers((current) =>
                 current.filter((_, itemIndex) => itemIndex !== index),
+              )
+            }
+            onReplaceLayer={(index, next) =>
+              setBuilderLayers((current) =>
+                current.map((layer, i) => (i === index ? next : layer)),
               )
             }
             onUpdateLayerField={updateLayerField}

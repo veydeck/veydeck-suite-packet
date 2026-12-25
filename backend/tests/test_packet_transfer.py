@@ -83,7 +83,7 @@ def _map_frame(frame: bytes):
         ),
         pytest.param(
             TCP(sport=45000, dport=80),
-            b"POST / HTTP/1.1\r\nX-Key: a\r\nX-Key: b\r\nContent-Length: 6\r\n\r\n\x00\xff\\\t\r\n",
+            b"POST / HTTP/1.1\r\nHost: example.test\r\nX-Key: a\r\nX-Key: b\r\nContent-Length: 6\r\n\r\n\x00\xff\\\t\r\n",
             id="post-binary",
         ),
         pytest.param(
@@ -126,9 +126,14 @@ def test_transfer_round_trip(transport, payload):
     result = _map_frame(frame)
     assert result["skippedLayers"] == []
     layers = result["layers"]
-    names = ["Ether", "IP", transport.name] + (["Raw"] if payload else []) + ["Padding"]
+    editable = payload.startswith((b"GET ", b"POST ", b"HTTP/1.1 204"))
+    names = (
+        ["Ether", "IP", transport.name]
+        + (["HTTP" if editable else "Raw"] if payload else [])
+        + ["Padding"]
+    )
     assert [layer["name"] for layer in layers] == names
-    if payload:
+    if payload and not editable:
         assert layers[-2]["fields"]["load"] == bytes_to_escaped_string(payload)
     preview = preview_packet(PacketPreviewRequest.model_validate(result))
     assert bytes.fromhex(preview["hex"]) == frame
@@ -157,7 +162,7 @@ def test_transfer_keeps_unsupported_header_warning():
     frame = bytes(ETHER / Dot1AD() / Dot1Q() / IPv6() / TCP(dport=80) / Raw(payload))
     result = _map_frame(frame)
     assert result["skippedLayers"] == ["802_1AD"]
-    assert result["layers"][-1]["fields"]["load"] == bytes_to_escaped_string(payload)
+    assert result["layers"][-1]["http"]["headers"][0]["value"] == "example.test"
 
 
 def test_udp_length_separates_all_trailing_bytes():

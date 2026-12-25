@@ -1,5 +1,5 @@
 from datetime import datetime
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Literal, Optional
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -70,13 +70,44 @@ class TransportPayloadRange(BaseModel):
     length: int
 
 
-class PacketDetailResponse(BaseModel):
+class HttpHeader(BaseModel):
+    """有序的 HTTP 头字段，单独记录冒号后的空白以保留抓包格式。"""
+
+    model_config = ConfigDict(extra="forbid")
+    name: str
+    value: str
+    whitespace: str = " "
+
+
+class HttpMessage(BaseModel):
+    """一个 TCP 段内可独立编辑的 HTTP/1.x 消息。"""
+
+    model_config = ConfigDict(extra="forbid")
+    kind: Literal["request", "response"]
+    version: Literal["1.0", "1.1"] = "1.1"
+    method: str = "GET"
+    target: str = "/"
+    status: str = "200"
+    reason: str = "OK"
+    headers: list[HttpHeader]
+    body_format: Literal["text", "json", "hex"] = "text"
+    body: str = ""
+
+
+class PayloadInfo(BaseModel):
+    """详情与预览共用原始载荷范围、可编辑消息及保留 Raw 的原因。"""
+
+    transport_payload: TransportPayloadRange | None
+    http: HttpMessage | None = None
+    http_issue: str | None = None
+
+
+class PacketDetailResponse(PayloadInfo):
     index: int
     summary: str
     length: int
     layers: List[PacketLayer]
     hex: str
-    transport_payload: TransportPayloadRange | None
     protocol_insights: List[ProtocolInsight] = []
 
 
@@ -130,13 +161,14 @@ class BuilderSchemaResponse(BaseModel):
 class LayerSpec(BaseModel):
     name: str
     fields: Optional[Dict[str, Any]] = None
+    http: HttpMessage | None = None
 
 
 class PacketPreviewRequest(BaseModel):
     layers: List[LayerSpec]
 
 
-class PacketPreviewResponse(BaseModel):
+class PacketPreviewResponse(PayloadInfo):
     summary: str
     layers: List[PacketLayer]
     hex: str

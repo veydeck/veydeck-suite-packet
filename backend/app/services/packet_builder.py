@@ -6,6 +6,9 @@ from scapy.layers.inet6 import IPv6
 from scapy.layers.dns import DNS, DNSQR
 from scapy.packet import Padding, Raw
 
+from app.schemas.schemas import HttpMessage
+from app.services.http_message import serialize_http
+
 logger = logging.getLogger(__name__)
 
 ARP_OP_ALIASES = {
@@ -401,6 +404,7 @@ BUILDER_SCHEMA = {
                 },
             ],
         },
+        {"name": "HTTP", "label": "HTTP/1.x", "fields": []},
         {
             "name": "Raw",
             "label": "Raw Payload",
@@ -526,6 +530,34 @@ def build_packet_from_spec(spec: Dict[str, Any]) -> Any:
     layers = spec.get("layers", [])
     for index, layer in enumerate(layers):
         layer_name = layer["name"]
+        if layer_name == "HTTP":
+            # HTTP 独占一个 TCP 段的业务载荷，填充仍由后续 Padding 层处理。
+            if (
+                packet is None
+                or index < 2
+                or layers[index - 2]["name"] not in ("IP", "IPv6")
+                or any(
+                    item["name"] not in ("Ether", "Dot1Q")
+                    for item in layers[: index - 2]
+                )
+                or layers[index - 1]["name"] != "TCP"
+                or any(item["name"] != "Padding" for item in layers[index + 1 :])
+                or layer.get("fields")
+                or not layer.get("http")
+            ):
+                raise ValueError(
+                    "HTTP: expected TCP / HTTP followed only by optional Padding"
+                )
+            message = HttpMessage.model_validate(layer["http"])
+            payload = serialize_http(message)
+            # IPv4 总长度包含 IP 头，IPv6 的载荷长度从 TCP 头开始计算。
+            max_payload = 65535 - 20 - (20 if IP in packet else 0)
+            if len(payload) > max_payload:
+                raise ValueError("HTTP: message exceeds a single packet")
+            packet = packet / Raw(load=payload)
+            continue
+        if layer.get("http") is not None:
+            raise ValueError("HTTP: unexpected message on a non-HTTP layer")
         if layer_name not in LAYER_MAP:
             raise ValueError(f"Unsupported layer protocol: {layer_name}")
 
@@ -533,7 +565,7 @@ def build_packet_from_spec(spec: Dict[str, Any]) -> Any:
         if layer_name == "Padding" and (packet is None or index != len(layers) - 1):
             raise ValueError("Padding must be the final layer after protocol layers")
 
-        fields = sanitize_fields(layer_name, layer.get("fields", {}))
+        fields = sanitize_fields(layer_name, layer.get("fields") or {})
         layer_cls = LAYER_MAP[layer_name]
 
         # 业务负载与尾部填充使用相同的转义字节格式，Padding 不参与协议长度计算。

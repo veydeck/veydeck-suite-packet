@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   VeyAlert,
   VeyButton,
@@ -13,6 +13,10 @@ import type {
   LayerSpec,
   PacketPreviewResponse,
 } from "../types";
+import { convertPayload } from "../packetToBuilder";
+import { useLocale } from "../i18n";
+import { HttpLayerEditor } from "./HttpLayerEditor";
+import { HttpPreview } from "./HttpPreview";
 import { HexDump } from "./HexDump";
 import { ResizableWorkspace } from "./ResizableWorkspace";
 
@@ -54,6 +58,7 @@ interface BuilderPanelProps {
     warnings: string;
     templates: Record<string, string>;
   };
+  onReplaceLayer: (index: number, next: LayerSpec) => void;
   onAddLayer: (name: string) => void;
   onRemoveLayer: (index: number) => void;
   onUpdateLayerField: (layerIndex: number, key: string, value: string) => void;
@@ -79,6 +84,7 @@ export function BuilderPanel({
   outputFilename,
   building,
   labels,
+  onReplaceLayer,
   onAddLayer,
   onRemoveLayer,
   onUpdateLayerField,
@@ -91,6 +97,38 @@ export function BuilderPanel({
   onChangeOutputFilename,
   onCompile,
 }: BuilderPanelProps) {
+  const { dict } = useLocale();
+  const l = dict.http;
+  const list = useRef<HTMLDivElement>(null);
+  const httpIndex = layers.findIndex((layer) => layer.name === "HTTP");
+  const last =
+    layers.at(-1)?.name === "Padding" ? layers.length - 2 : layers.length - 1;
+  const canAddHttp =
+    !layers.length ||
+    (layers[last]?.name === "TCP" &&
+      ["IP", "IPv6"].includes(layers[last - 1]?.name) &&
+      layers
+        .slice(0, last - 1)
+        .every((layer) => ["Ether", "Dot1Q"].includes(layer.name)));
+  const payloadIndex =
+    layers[last - 1]?.name === "TCP" &&
+    ["HTTP", "Raw"].includes(layers[last]?.name)
+      ? last
+      : -1;
+  const current = previewLoading ? null : preview;
+  const issue = current?.http_issue
+    ? l.issues[current.http_issue as keyof typeof l.issues]
+    : null;
+  // 从详情或模板进入时将 HTTP 编辑区置于可见区域，输入时保持滚动位置。
+  useEffect(() => {
+    if (httpIndex < 0 || !list.current) return;
+    const card = list.current.querySelector<HTMLElement>('[data-layer="HTTP"]');
+    if (card)
+      list.current.scrollTop +=
+        card.getBoundingClientRect().top -
+        list.current.getBoundingClientRect().top -
+        8;
+  }, [httpIndex]);
   const [showAdvanced, setShowAdvanced] = useState(false);
   const schemaByName = new Map(schema.map((layer) => [layer.name, layer]));
 
@@ -147,6 +185,16 @@ export function BuilderPanel({
                 type="secondary"
                 size="small"
                 key={layer.name}
+                disabled={
+                  layer.name === "HTTP"
+                    ? !canAddHttp
+                    : httpIndex >= 0 &&
+                      (layer.name !== "Padding" ||
+                        layers.at(-1)?.name === "Padding")
+                }
+                title={
+                  layer.name === "HTTP" && !canAddHttp ? l.needTcp : undefined
+                }
                 onClick={() => onAddLayer(layer.name)}
               >
                 {layer.name}
@@ -161,63 +209,104 @@ export function BuilderPanel({
             </VeyButton>
           </div>
 
-          <div className="packet-layer-list">
+          <div className="packet-layer-list" ref={list}>
             {layers.map((layer, index) => (
-              <div className="packet-layer-card" key={`${layer.name}-${index}`}>
+              <div
+                className="packet-layer-card"
+                data-layer={layer.name}
+                key={`${layer.name}-${index}`}
+              >
                 <div className="packet-layer-title-row">
                   <h4>
                     {labels.layer
                       .replace("{index}", String(index + 1))
                       .replace("{name}", layer.name)}
                   </h4>
-                  <VeyButton
-                    type="danger"
-                    size="small"
-                    onClick={() => onRemoveLayer(index)}
-                  >
-                    {labels.remove}
-                  </VeyButton>
-                </div>
-                <div className="packet-field-grid">
-                  {(schemaByName.get(layer.name)?.fields ?? [])
-                    .filter((field) => showAdvanced || !field.advanced)
-                    .map((field) => (
-                      <label
-                        className={`packet-form-field ${field.wide ? "is-wide" : ""}`}
-                        key={field.key}
+                  <div className="http-actions">
+                    {index === payloadIndex && (layer.http || current?.http) ? (
+                      <VeyButton
+                        type="secondary"
+                        size="small"
+                        data-ui="convert-payload"
+                        disabled={!current?.http}
+                        onClick={() => {
+                          const converted =
+                            current && convertPayload(layer, current);
+                          if (converted) onReplaceLayer(index, converted);
+                        }}
                       >
-                        <span>
-                          {field.label}
-                          {field.auto ? " (auto)" : ""}
-                        </span>
-                        {field.type === "select" ? (
-                          <VeySelect
-                            value={String(layer.fields[field.key] ?? "")}
-                            placeholder={field.placeholder ?? undefined}
-                            options={(field.options ?? []).map((option) => ({
-                              label: option.label,
-                              value: option.value,
-                            }))}
-                            onChange={(value) =>
-                              onUpdateLayerField(
-                                index,
-                                field.key,
-                                String(value ?? ""),
-                              )
-                            }
-                          />
-                        ) : (
-                          <VeyInput
-                            value={String(layer.fields[field.key] ?? "")}
-                            placeholder={field.placeholder ?? undefined}
-                            onChange={(value) =>
-                              onUpdateLayerField(index, field.key, value)
-                            }
-                          />
-                        )}
-                      </label>
-                    ))}
+                        {layer.http ? l.toRaw : l.toHttp}
+                      </VeyButton>
+                    ) : null}
+                    <VeyButton
+                      type="danger"
+                      size="small"
+                      disabled={
+                        httpIndex >= 0 &&
+                        (index === httpIndex - 1 || index === httpIndex - 2)
+                      }
+                      onClick={() => onRemoveLayer(index)}
+                    >
+                      {labels.remove}
+                    </VeyButton>
+                  </div>
                 </div>
+                {index === payloadIndex && layer.name === "Raw" && issue ? (
+                  <p className="packet-preview-label" data-ui="http-raw-hint">
+                    {l.rawHint} · {issue}
+                  </p>
+                ) : null}
+                {layer.http ? (
+                  <HttpLayerEditor
+                    message={layer.http}
+                    onChange={(http) =>
+                      onReplaceLayer(index, { ...layer, http })
+                    }
+                  />
+                ) : (
+                  <div className="packet-field-grid">
+                    {(schemaByName.get(layer.name)?.fields ?? [])
+                      .filter((field) => showAdvanced || !field.advanced)
+                      .map((field) => (
+                        <label
+                          className={`packet-form-field ${field.wide ? "is-wide" : ""}`}
+                          key={field.key}
+                        >
+                          <span>
+                            {field.label}
+                            {field.auto ? " (auto)" : ""}
+                          </span>
+                          {field.type === "select" ? (
+                            <VeySelect
+                              value={String(layer.fields[field.key] ?? "")}
+                              placeholder={field.placeholder ?? undefined}
+                              options={(field.options ?? []).map((option) => ({
+                                label: option.label,
+                                value: option.value,
+                              }))}
+                              onChange={(value) =>
+                                onUpdateLayerField(
+                                  index,
+                                  field.key,
+                                  String(value ?? ""),
+                                )
+                              }
+                            />
+                          ) : (
+                            <VeyInput
+                              type={layer.name === "Raw" ? "textarea" : "text"}
+                              rows={layer.name === "Raw" ? 6 : undefined}
+                              value={String(layer.fields[field.key] ?? "")}
+                              placeholder={field.placeholder ?? undefined}
+                              onChange={(value) =>
+                                onUpdateLayerField(index, field.key, value)
+                              }
+                            />
+                          )}
+                        </label>
+                      ))}
+                  </div>
+                )}
               </div>
             ))}
           </div>
@@ -225,7 +314,7 @@ export function BuilderPanel({
           <div className="packet-form-footer">
             <VeyButton
               type="primary"
-              disabled={previewLoading}
+              disabled={previewLoading || !preview || !!previewError}
               onClick={onSavePacket}
             >
               {editingPacketIndex === null
@@ -261,12 +350,16 @@ export function BuilderPanel({
                   <div className="packet-preview-label">{labels.summary}</div>
                   <div className="packet-summary-box">{preview.summary}</div>
                 </div>
-                <div className="packet-preview-block is-hex">
-                  <div className="packet-preview-label">
-                    {labels.previewHex}
+                {httpIndex >= 0 && preview.http ? (
+                  <HttpPreview preview={preview} loading={previewLoading} />
+                ) : (
+                  <div className="packet-preview-block is-hex">
+                    <div className="packet-preview-label">
+                      {labels.previewHex}
+                    </div>
+                    <HexDump hex={preview.hex} emptyText={labels.noHex} />
                   </div>
-                  <HexDump hex={preview.hex} emptyText={labels.noHex} />
-                </div>
+                )}
               </>
             ) : (
               <div className="packet-empty-wrap">

@@ -3,6 +3,9 @@ import uuid
 from pathlib import Path
 
 from fastapi import APIRouter, Depends, HTTPException, Request
+from scapy.layers.inet import IP
+from scapy.layers.inet6 import IPv6
+from scapy.layers.l2 import Ether
 from scapy.utils import wrpcap
 from sqlalchemy import insert
 from sqlalchemy.orm import Session
@@ -62,11 +65,15 @@ def preview_packet(request: PacketPreviewRequest):
         raw_bytes = bytes(pkt)
 
         # 使用 packet_to_detail 解构并获取结构化显示和 hex
-        detail = packet_to_detail(0, raw_bytes)
+        linktype = {Ether: 1, IP: 228, IPv6: 229}.get(type(pkt))
+        detail = packet_to_detail(0, raw_bytes, linktype)
         return {
             "summary": detail["summary"],
             "layers": detail["layers"],
             "hex": detail["hex"],
+            "transport_payload": detail["transport_payload"],
+            "http": detail.get("http"),
+            "http_issue": detail.get("http_issue"),
             "warnings": _preview_warnings(request),
         }
     except ValueError as ve:

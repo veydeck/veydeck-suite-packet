@@ -51,6 +51,7 @@ def test_builder_schema_is_valid_and_includes_core_layers():
         "UDP",
         "DNS",
         "DNSQR",
+        "HTTP",
         "Raw",
         "Padding",
     }.issubset(layer_names)
@@ -224,7 +225,7 @@ def test_build_dns_query_appends_dot_to_qname():
 
 def test_build_rejects_unsupported_layer_and_invalid_integer():
     with pytest.raises(ValueError, match="Unsupported layer protocol"):
-        build_packet_from_spec({"layers": [{"name": "HTTP", "fields": {}}]})
+        build_packet_from_spec({"layers": [{"name": "Unknown", "fields": {}}]})
 
     with pytest.raises(ValueError, match="Invalid value for TCP.sport"):
         build_packet_from_spec(

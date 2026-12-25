@@ -1,5 +1,5 @@
 /** 将单帧详情转换为构造器协议层，应用层只取原始帧中的字节。 */
-import type { LayerSpec, PacketDetail } from "./types";
+import type { LayerSpec, PacketDetail, PacketPreviewResponse } from "./types";
 
 const layerNameMap: Record<string, string> = {
   Ethernet: "Ether",
@@ -136,7 +136,9 @@ function appendPayload(detail: PacketDetail, layers: LayerSpec[]): boolean {
   }
 
   const end = range.offset + range.length;
-  if (range.length > 0) {
+  if (range.length > 0 && detail.http && layers.at(-1)?.name === "TCP") {
+    layers.push({ name: "HTTP", fields: {}, http: detail.http });
+  } else if (range.length > 0) {
     layers.push({
       name: "Raw",
       fields: { load: escapeFrameRange(detail.hex, range.offset, end) },
@@ -179,4 +181,33 @@ export function mapDetailToBuilderLayers(detail: PacketDetail) {
     }
   }
   return { layers, skippedLayers };
+}
+
+/** 仅转换当前预览中的单个 TCP 载荷，避免重复包含其他 Raw 层或链路填充。 */
+export function convertPayload(
+  layer: LayerSpec,
+  preview: PacketPreviewResponse,
+): LayerSpec | null {
+  const range = preview.transport_payload;
+  if (
+    !range ||
+    !preview.http ||
+    range.length <= 0 ||
+    range.offset < 0 ||
+    (range.offset + range.length) * 2 > preview.hex.length
+  )
+    return null;
+  if (layer.name === "Raw")
+    return { name: "HTTP", fields: {}, http: preview.http };
+  if (layer.name !== "HTTP") return null;
+  return {
+    name: "Raw",
+    fields: {
+      load: escapeFrameRange(
+        preview.hex,
+        range.offset,
+        range.offset + range.length,
+      ),
+    },
+  };
 }
